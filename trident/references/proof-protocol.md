@@ -181,6 +181,19 @@ Disagreements are settled by running a discriminating experiment, never by
 another round of argument. When no experiment is possible, the result is
 `insufficient_evidence`.
 
+## Run Ledger: what counts as "ran it"
+
+Every command that serves as evidence runs through
+`scripts/run_ledger.py exec --run-dir "$RUN_DIR" --label <proof_id> -- <command>`.
+The ledger stores the output and its hash and gives each run an `exec_id`.
+An `executed` Behavior Proof cites its runs in `exec_ids`; the gates reject a
+proof whose runs are missing, edited, timed out, or disagree with its outcome
+(`held` = last cited run exited 0; `failed` = it exited non-zero). Replay's
+reruns use the label `replay:<proof_id>` and go in `replay_exec_ids`.
+`replay_proofs.py --run-dir` records each replayed recipe by content hash, so a
+result can be verified only by a replay of its exact recipe. Finalize signs the
+result only when the ledger shows every gate passed on the envelope it signs.
+
 ## Execution safety
 
 Executing code is the point, so the limits are strict:

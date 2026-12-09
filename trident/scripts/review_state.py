@@ -176,6 +176,8 @@ def unproven_risks(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     for proof in envelope.get("behavior_proofs") or []:
         if proof.get("approval_critical") and proof.get("disposition") in {"blocked", "not_checked"}:
             risks.append({"kind": "unproven_behavior", "title": proof.get("proof_id"), "severity": None, "reason": proof.get("reason") or proof.get("disposition"), "path": None})
+        elif proof.get("replay_state") == "mismatch":
+            risks.append({"kind": "replay_mismatch", "title": proof.get("proof_id"), "severity": None, "reason": "Replay's rerun disagreed with the Prover's outcome", "path": None})
     return risks
 
 
@@ -251,6 +253,12 @@ def compute_completion(envelope: dict[str, Any], *, cleanup_verified: bool | Non
         entry.get("treatment") for entry in manifest.get("entries", [])
     )
     cleanup = cleanup_verified if cleanup_verified is not None else bool(state.get("cleanup_verified", False))
+    # Run Ledger problems found by `finalize --run-dir`: the pipeline did not
+    # verifiably run, so nothing about this review can be complete.
+    attestation_blockers = [f"attestation: {problem}" for problem in state.get("attestation_blockers") or []]
+    if attestation_blockers and status != "review_superseded":
+        status = "blocked"
+    check_blockers = check_blockers + attestation_blockers
     completion = {
         "status": status,
         "current_snapshot": current,
@@ -432,21 +440,93 @@ def finalize(envelope: dict[str, Any]) -> dict[str, Any]:
     return state
 
 
+def attestation_check(envelope_path: "Path", envelope: dict[str, Any], run_dir: "Path") -> tuple[list[str], dict[str, Any]]:
+    """Check the Run Ledger proves this envelope went through every gate.
+
+    The envelope being finalized must be byte-identical to the one the last
+    replay gate passed; every executed proof must cite intact ledger runs; every
+    verified run-level result must match a confirmed replay record.
+    """
+    from run_ledger import exec_entries, file_sha256, proof_exec_problems, recipe_hash, replay_records, verify_gate_chain
+
+    gates, problems = verify_gate_chain(run_dir)
+    input_sha = file_sha256(envelope_path)
+    replay_gates = [entry for entry in gates if entry.get("stage") == "replay"]
+    if replay_gates and replay_gates[-1].get("inputs", {}).get("envelope") != input_sha:
+        problems.append("the envelope being finalized is not the one the last replay gate passed (it was edited or swapped after the gate)")
+    ledger = exec_entries(run_dir)
+    for proof in envelope.get("behavior_proofs") or []:
+        if proof.get("disposition") == "executed":
+            problems.extend(proof_exec_problems(proof, ledger))
+    replays = replay_records(run_dir)
+    for item in envelope.get("results") or []:
+        proof = item.get("proof") or {}
+        if item.get("status") == "verified" and item.get("axis") == "correctness" and proof.get("level") in RUN_PROOF_LEVELS:
+            record = replays.get(recipe_hash(proof.get("recipe")))
+            if not record or record.get("state") != "confirmed":
+                problems.append(f"result {item.get('title') or item.get('id')}: verified without a confirmed replay record")
+    summary = {
+        "run_dir": str(run_dir),
+        "input_sha256": input_sha,
+        "gate_chain_head": gates[-1]["hash"] if gates else None,
+        "stages": [entry.get("stage") for entry in gates],
+        "exec_runs": len(ledger),
+        "replay_records": len(replays),
+    }
+    return problems, summary
+
+
+def export_result(final: dict[str, Any], run_dir: "Path", destination: str) -> None:
+    """Hand the signed result and its proof files to a caller such as trident-eval."""
+    import json
+    import shutil
+    from pathlib import Path
+
+    target = Path(destination).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(final, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    proofs = Path(run_dir) / "proofs"
+    if proofs.is_dir():
+        shutil.copytree(proofs, target.parent / "proofs", dirs_exist_ok=True)
+
+
 def main() -> int:
     import argparse
     import json
+    import os
     import sys
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description="Finalize a Trident envelope: proof gate, IDs, completion, verdict, rendering.")
-    parser.add_argument("command", choices=("finalize",))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from run_ledger import sign_envelope, verify_envelope
+
+    parser = argparse.ArgumentParser(description="Finalize a Trident envelope (proof gate, IDs, completion, verdict, rendering, signature), or verify a signed one.")
+    parser.add_argument("command", choices=("finalize", "verify"))
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--run-dir", type=Path, help="the review's $RUN_DIR (required for finalize): its Run Ledger is checked before signing")
     parser.add_argument("--cleanup-verified", action="store_true", help="record that worktrees and temporary state were removed")
     args = parser.parse_args()
     envelope = json.loads(args.input.read_text(encoding="utf-8"))
+    if args.command == "verify":
+        ok, reason = verify_envelope(envelope)
+        print(("VERIFIED " if ok else "UNVERIFIED ") + reason)
+        return 0 if ok else 1
+    if not args.run_dir:
+        parser.error("finalize needs --run-dir: a review without its Run Ledger cannot be finalized")
     if args.cleanup_verified:
         envelope["cleanup_verified"] = True
-    json.dump(finalize(envelope), sys.stdout, indent=2, sort_keys=True)
+    problems, summary = attestation_check(args.input, envelope, args.run_dir)
+    if problems:
+        envelope["attestation_blockers"] = problems
+    final = finalize(envelope)
+    if problems:
+        final["attestation"] = {"schema": "trident-attestation-v1", "valid": False, "problems": problems, **summary}
+    else:
+        final = sign_envelope(final, {"valid": True, **summary})
+    destination = os.environ.get("TRIDENT_RESULT_PATH")
+    if destination:
+        export_result(final, args.run_dir, destination)
+    json.dump(final, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     return 0
 

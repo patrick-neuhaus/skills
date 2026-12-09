@@ -48,6 +48,9 @@ behavior_proofs:
     approval_critical: true|false
     affected_paths: [string]
     evidence: string|null
+    exec_ids: [string]          # Run Ledger ids (run_ledger.py exec); required when executed
+    replay_exec_ids: [string]   # Replay's own reruns (label replay:<proof_id>); mandatory proofs
+    replay_state: mismatch|null # Replay's rerun disagreed with the Prover
     reason: string|null
 coverage_manifest:
   status: complete|partial|blocked
@@ -207,3 +210,32 @@ full Evidence Packet, without private chain-of-thought. Render both views with
 `python3 scripts/review_state.py finalize --input envelope.json`. Do not emit a parallel JSON report
 or write into the reviewed repository unless the Artifact Persistence Gate is
 explicitly opened with a destination.
+
+## Attestation
+
+`review_state.py finalize --run-dir "$RUN_DIR"` adds a `attestation` block. It
+checks the Run Ledger first: the gate hash chain has context, plan, prove, and
+replay in order; the envelope is byte-identical to the one the last replay gate
+passed; every executed proof cites intact ledger runs that agree with its
+outcome; every verified run-level result matches a confirmed replay record.
+
+```yaml
+attestation:
+  schema: trident-attestation-v1
+  valid: true|false
+  problems: [string]          # only when valid is false; also in review_completion.blockers
+  run_dir: string
+  input_sha256: string
+  gate_chain_head: string
+  stages: [context, plan, prove, replay]
+  exec_runs: integer
+  replay_records: integer
+  key_id: string              # only when signed
+  signature: string           # HMAC-SHA256 over the envelope without this field
+```
+
+A result with `valid: false` has verdict `no_verdict` and no signature. The key
+lives at `${TRIDENT_CACHE_DIR:-~/.cache/trident}/attestation.key` (created on
+first use, mode 0600). `review_state.py verify --input final.json` exits 0
+only for a signed, unedited result; Trident Converge and trident-eval call the
+same check and reject anything else.

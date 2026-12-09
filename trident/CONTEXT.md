@@ -76,6 +76,14 @@ _Avoid_: Self-assessment, checklist tick
 One of the enumerated reasons a proof may stop at `traced` (untrusted fork code, missing runtime or dependency, external service, credentials, hardware, no disposable data); effort or confidence never qualifies.
 _Avoid_: Too complex, obvious from reading
 
+**Run Ledger**:
+The record under `$RUN_DIR/ledger` of every proof command a review ran (`run_ledger.py exec`), every recipe Replay ran, and every stage gate that passed, hash-chained; the only thing that counts as "it ran".
+_Avoid_: Evidence the agent typed, "I ran the tests"
+
+**Attestation**:
+The signed block `review_state.py finalize --run-dir` adds to a result once the Run Ledger shows every gate passed on that exact envelope; Trident Converge and trident-eval accept nothing without it.
+_Avoid_: Provenance (Converge uses that word for a finding's differential origin)
+
 **Execution Trust Gate**:
 The rule that PR code runs only for same-repository PRs, local modes, or forks the user explicitly allowed.
 _Avoid_: Run everything, sandbox assumed

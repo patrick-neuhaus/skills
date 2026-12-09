@@ -66,3 +66,15 @@ precision claims for Bugbot, Greptile, Graphite, and the Martian leaderboard.
 No study was found that isolates call-graph context for AI review; AACR-Bench
 (Zhang et al., 2026, arXiv 2601.19494) only shows context helps agentic
 reviewers and can hurt non-agentic ones.
+
+## December 2026: enforcement and measurement
+
+Researched 2026-12-09; full reports in the skills repo under
+`docs/research/trident-2026-12-09/`.
+
+| Finding | Source | Design consequence |
+|---|---|---|
+| In 3 of 15 real Trident v3 runs (review-and-fix campaigns), no Trident script ran, yet `convergence.py init` accepted the hand-written envelope; stage gates failed 0–1 times in 60+ calls. | Trident session logs, Nov–Dec 2026 | Run Ledger: proofs cite `exec_ids`, gates are hash-chained, finalize signs, Converge rejects unsigned results. |
+| "Avoid prescribing steps unless their order or completeness matters"; "run checks on finished work against clear completion criteria"; a reviewer on every tool call raised cost ~89% with no accuracy gain (support-desk benchmark, 44 tickets). | Anthropic, "Unhobbling agent harnesses", 2026-12-08 (vendor) | Enforce at the end (signed finalize) rather than adding agent review steps. |
+| Rules and skills that rely on agent judgment must be eval-ed; push judgment into deterministic checks. | Lauren Tan (@poteto), X post 2026-12-07 and AI Engineer talk (practitioner) | `trident-eval`: executable three-point oracle (base pass, head fail, fix pass), clean controls, paired comparison between versions. |
+| SZZ-mined labels: best variant ~66% precision; human PR comments miss many real issues; LLM-judge matching reliable only for binary hits. | 07-evals.md (SZZ studies, SWR-Bench, AACR-Bench) | Ground truth is an oracle that runs, not a label or a comment match. |

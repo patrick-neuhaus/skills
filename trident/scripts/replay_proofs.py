@@ -203,10 +203,16 @@ def main() -> int:
     parser.add_argument("--proof-root", type=Path, required=True, help="directory holding recipe source files (outside the reviewed repo)")
     parser.add_argument("--head-worktree", type=Path, required=True)
     parser.add_argument("--base-worktree", type=Path)
+    parser.add_argument("--run-dir", type=Path, help="record each replayed recipe in the review's Run Ledger (required inside a Trident review)")
     args = parser.parse_args()
     data = json.loads(args.proofs.read_text(encoding="utf-8"))
     proofs = data.get("proofs", []) if isinstance(data, dict) else data
     report = replay(proofs, args.head_worktree, args.base_worktree, args.proof_root)
+    if args.run_dir:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from run_ledger import record_replay
+
+        record_replay(args.run_dir, proofs, report)
     json.dump(report, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     return 0 if not report["summary"]["mismatch"] else 2

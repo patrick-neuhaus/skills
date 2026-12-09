@@ -1,0 +1,4 @@
+interface:
+  display_name: "Trident Converge"
+  short_description: "Converge Trident review and fix campaigns"
+  default_prompt: "Use $trident-converge to review and remediate this pull request with a bounded convergence campaign."

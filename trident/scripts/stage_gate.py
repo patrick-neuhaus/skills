@@ -2,8 +2,11 @@
 """Mechanical gates between Trident stages.
 
 Each stage's completion criteria in SKILL.md is checked here against the run
-artifacts, so an agent cannot move on by asserting it is done. Exit 1 lists
-every violation; exit 0 prints GATE PASS.
+artifacts, so an agent cannot move on by asserting it is done. Executed proofs
+are checked against the Run Ledger (`run_ledger.py`), not against the agent's
+own account of what it ran. Exit 1 lists every violation; exit 0 prints GATE
+PASS and appends a hash-chained gate record to `$RUN_DIR/ledger/gates.jsonl`,
+which `review_state.py finalize --run-dir` requires before it signs.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from review_state import (  # noqa: E402
     failed_proofs_without_result,
     valid_execution_blocker,
 )
+from run_ledger import exec_entries, proof_exec_problems, record_gate, recipe_hash, replay_records  # noqa: E402
 
 
 def load(path: Path | None) -> dict[str, Any]:
@@ -106,8 +110,12 @@ def gate_plan(plan: dict[str, Any], scopes: list[dict[str, Any]], context: dict[
     return problems
 
 
-def gate_prove(plan: dict[str, Any], envelope: dict[str, Any]) -> list[str]:
-    """Every planned proof has a real disposition; every result is provisional and runnable."""
+def gate_prove(plan: dict[str, Any], envelope: dict[str, Any], ledger: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    """Every planned proof has a real disposition; every result is provisional and runnable.
+
+    With `ledger` (finished Run Ledger entries by exec_id), every executed proof
+    must cite runs that exist, are intact, and agree with its outcome.
+    """
     problems: list[str] = []
     proofs = {proof.get("proof_id"): proof for proof in envelope.get("behavior_proofs") or []}
     for planned in plan.get("required_proofs") or []:
@@ -127,6 +135,8 @@ def gate_prove(plan: dict[str, Any], envelope: dict[str, Any]) -> list[str]:
             problems.append(f"proof {proof_id}: mandatory, cannot be not_applicable")
         if disposition in {"executed", "satisfied_by_ci"} and proof.get("outcome") not in {"held", "failed"}:
             problems.append(f"proof {proof_id}: {disposition} needs outcome held or failed")
+        elif disposition == "executed" and ledger is not None:
+            problems.extend(proof_exec_problems(proof, ledger))
     for index, item in enumerate(envelope.get("results") or []):
         name = item.get("title") or f"#{index}"
         if item.get("status") != "provisional" or item.get("id"):
@@ -149,8 +159,18 @@ def gate_prove(plan: dict[str, Any], envelope: dict[str, Any]) -> list[str]:
     return problems
 
 
-def gate_replay(envelope: dict[str, Any]) -> list[str]:
-    """Every result has an independent replay state; nothing is still provisional."""
+def gate_replay(
+    envelope: dict[str, Any],
+    ledger: dict[str, dict[str, Any]] | None = None,
+    replays: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Every result has an independent replay state; nothing is still provisional.
+
+    With the Run Ledger, a verified run-level result must match a recipe that
+    `replay_proofs.py --run-dir` actually replayed and confirmed, and each
+    executed mandatory proof must cite the Replay agent's own rerun
+    (`replay_exec_ids`, label `replay:<proof_id>`).
+    """
     problems: list[str] = []
     verification = envelope.get("verification") or {}
     if verification.get("independent") is not True:
@@ -162,11 +182,29 @@ def gate_replay(envelope: dict[str, Any]) -> list[str]:
             problems.append(f"result {name}: status {status!r} after replay")
         if item.get("axis") != "correctness":
             continue
-        replay = (item.get("proof") or {}).get("replay") or {}
+        proof = item.get("proof") or {}
+        replay = proof.get("replay") or {}
         if not replay.get("state"):
             problems.append(f"result {name}: no proof.replay.state")
         elif status == "verified" and replay.get("state") != "confirmed":
             problems.append(f"result {name}: verified but replay state is {replay.get('state')}")
+        if replays is not None and status == "verified" and proof.get("level") in RUN_PROOF_LEVELS:
+            record = replays.get(recipe_hash(proof.get("recipe")))
+            if record is None:
+                problems.append(f"result {name}: verified, but replay_proofs.py --run-dir never replayed this exact recipe")
+            elif record.get("state") != "confirmed":
+                problems.append(f"result {name}: verified, but its recorded replay state is {record.get('state')}")
+    if ledger is not None:
+        for proof in envelope.get("behavior_proofs") or []:
+            if proof.get("proof_id") not in MANDATORY_PROOFS or proof.get("disposition") != "executed":
+                continue
+            if proof.get("replay_state") == "mismatch":
+                continue
+            problems.extend(proof_exec_problems(proof, ledger, field="replay_exec_ids"))
+            for exec_id in proof.get("replay_exec_ids") or []:
+                label = (ledger.get(exec_id) or {}).get("label", "")
+                if exec_id in ledger and not str(label).startswith("replay:"):
+                    problems.append(f"proof {proof.get('proof_id')}: replay_exec_ids {exec_id} was not run by Replay (label {label!r})")
     for proof_id in failed_proofs_without_result(envelope):
         problems.append(f"behavior proof {proof_id} failed but no result carries behavior_proof_id={proof_id}")
     return problems
@@ -175,6 +213,7 @@ def gate_replay(envelope: dict[str, Any]) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("context", "plan", "prove", "replay"))
+    parser.add_argument("--run-dir", type=Path, required=True, help="the review's $RUN_DIR; holds the Run Ledger")
     parser.add_argument("--triage", type=Path)
     parser.add_argument("--context", type=Path)
     parser.add_argument("--map-status", type=Path)
@@ -194,15 +233,19 @@ def main() -> int:
     elif args.stage == "prove":
         if not (args.plan and args.envelope):
             parser.error("prove needs --plan and --envelope")
-        problems = gate_prove(load(args.plan), load(args.envelope))
+        problems = gate_prove(load(args.plan), load(args.envelope), exec_entries(args.run_dir))
     else:
         if not args.envelope:
             parser.error("replay needs --envelope")
-        problems = gate_replay(load(args.envelope))
+        problems = gate_replay(load(args.envelope), exec_entries(args.run_dir), replay_records(args.run_dir))
     if problems:
         for problem in problems:
             print(f"GATE FAIL {args.stage}: {problem}")
         return 1
+    record_gate(args.run_dir, args.stage, {
+        "triage": args.triage, "context": args.context, "map_status": args.map_status,
+        "plan": args.plan, "scopes": args.scopes, "envelope": args.envelope,
+    })
     print(f"GATE PASS {args.stage}")
     return 0
 

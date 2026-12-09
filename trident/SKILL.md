@@ -18,12 +18,23 @@ behind this design is in [references/evidence-basis.md](references/evidence-basi
 
 ## Hard rules
 
-These are checked by `scripts/stage_gate.py` and `scripts/review_state.py`,
-not by your own judgment. A review that skips one ends in `no_verdict`.
+These are checked by `scripts/stage_gate.py` and `scripts/review_state.py`
+against the **Run Ledger** in `$RUN_DIR/ledger` (`scripts/run_ledger.py`), not
+by your own judgment. A review that skips one ends in `no_verdict`, and Trident
+Converge and trident-eval reject any result `finalize --run-dir` did not sign.
 
-- Each stage ends with its gate command passing. Fix the listed violations;
-  never edit an artifact to make a gate pass without doing the work.
-- A Behavior Proof is `executed` only with its command and an output excerpt.
+- Run every proof command through the ledger, from the Prover and the Replay
+  agent alike:
+  `python3 scripts/run_ledger.py exec --run-dir "$RUN_DIR" --label <proof_id> --cwd <worktree> -- <command>`.
+  It prints the output and `TRIDENT_EXEC exec_id=...`; cite those ids in the
+  proof's `exec_ids`. The cited command asserts the intended behavior: `held`
+  means its last cited run exited 0, `failed` means it exited non-zero.
+- Each stage ends with its gate command passing; a passing gate is recorded in
+  a hash chain. Fix the listed violations; never edit an artifact to make a
+  gate pass without doing the work, and never edit the envelope after the
+  replay gate: finalize refuses an envelope that differs from the one it passed.
+- A Behavior Proof is `executed` only with its command, an output excerpt, and
+  `exec_ids` from the ledger.
   `blocked` and `not_applicable` need a reason. `affected-flow-e2e` and
   `existing-tests-at-head` are never `not_applicable`. `not_checked` at
   finalize means the review is incomplete.
@@ -142,7 +153,7 @@ write the `system_context` object to `$RUN_DIR/context.json` and run:
 
 ```bash
 python3 scripts/system_map.py status --repo "$REPO_ROOT" --head "$HEAD_SHA" --triage "$RUN_DIR/triage.json" > "$RUN_DIR/map-status.json"
-python3 scripts/stage_gate.py context --triage "$RUN_DIR/triage.json" --context "$RUN_DIR/context.json" --map-status "$RUN_DIR/map-status.json"
+python3 scripts/stage_gate.py context --run-dir "$RUN_DIR" --triage "$RUN_DIR/triage.json" --context "$RUN_DIR/context.json" --map-status "$RUN_DIR/map-status.json"
 ```
 
 **Completion:** the context gate passes: every candidate usage is in a flow's
@@ -171,7 +182,7 @@ Write the scopes to `$RUN_DIR/scopes.json` as
 `[{prover_id, worktree, flows: [...], proofs: [...]}]` and run:
 
 ```bash
-python3 scripts/stage_gate.py plan --plan "$RUN_DIR/plan.json" --scopes "$RUN_DIR/scopes.json" --context "$RUN_DIR/context.json"
+python3 scripts/stage_gate.py plan --run-dir "$RUN_DIR" --plan "$RUN_DIR/plan.json" --scopes "$RUN_DIR/scopes.json" --context "$RUN_DIR/context.json"
 ```
 
 **Completion:** the plan gate passes: every required proof and every affected
@@ -196,7 +207,7 @@ that is not a proven or traced wrong outcome. Satisfy remaining required checks
 with exact-head CI or the narrowest repository-native command. Then run:
 
 ```bash
-python3 scripts/stage_gate.py prove --plan "$RUN_DIR/plan.json" --envelope "$RUN_DIR/envelope.json"
+python3 scripts/stage_gate.py prove --run-dir "$RUN_DIR" --plan "$RUN_DIR/plan.json" --envelope "$RUN_DIR/envelope.json"
 ```
 
 If a Prover returned `not_checked`, an `executed` proof without evidence, or a
@@ -216,14 +227,20 @@ as a new agent that has not seen the Provers' output: it audits each recipe
 without the Prover's reasoning, runs `scripts/replay_proofs.py`, re-traces
 traced claims, and sets each result to `verified`, `rejected`, or
 `insufficient_evidence`. Disagreements are settled by one more discriminating
-run, never by debate. Run this even when there are zero results: the Replay
-agent still reruns `affected-flow-e2e` and `existing-tests-at-head` from their
-recorded commands, so an approval rests on two independent runs. Merge its
+run, never by debate. It runs `replay_proofs.py` with `--run-dir "$RUN_DIR"` so
+each replayed recipe is recorded by content hash; the replay gate refuses a
+verified result whose exact recipe was not replayed and confirmed. Run this
+even when there are zero results: the Replay agent still reruns
+`affected-flow-e2e` and `existing-tests-at-head` through `run_ledger.py exec`
+with label `replay:<proof_id>` and records them in the proof's
+`replay_exec_ids`, so an approval rests on two independent runs. When its
+rerun disagrees with the Prover, it sets `replay_state: mismatch` on that
+proof, which becomes an Unproven risk. Merge its
 envelope back into `$RUN_DIR/envelope.json` with `verification.independent: true`
 and run:
 
 ```bash
-python3 scripts/stage_gate.py replay --envelope "$RUN_DIR/envelope.json"
+python3 scripts/stage_gate.py replay --run-dir "$RUN_DIR" --envelope "$RUN_DIR/envelope.json"
 ```
 
 **Completion:** the replay gate passes: every result has a replay state, every
@@ -234,11 +251,12 @@ python3 scripts/stage_gate.py replay --envelope "$RUN_DIR/envelope.json"
 Re-read the PR head before rendering. On movement, compute the delta, rerun
 invalidated proofs and checks, and refresh at most twice; further movement ends
 with `review_superseded`. Remove worktrees, stop processes this run started
-(by PID), and remove containers and scratch state; keep `$RUN_DIR/artifacts`
+(by PID), and remove containers and scratch state; keep `$RUN_DIR/ledger`,
+`$RUN_DIR/proofs`, and `$RUN_DIR/artifacts`
 until rendering ends. Then:
 
 ```bash
-python3 scripts/review_state.py finalize --input "$RUN_DIR/envelope.json" --cleanup-verified > "$RUN_DIR/final.json"
+python3 scripts/review_state.py finalize --run-dir "$RUN_DIR" --input "$RUN_DIR/envelope.json" --cleanup-verified > "$RUN_DIR/final.json"
 ```
 
 `finalize` applies the proof gate (unproven blockers become Unproven risks;
@@ -248,10 +266,17 @@ verdict: `request_changes` for a confirmed blocker; `comment` for non-blocking
 results or Unproven risks; `approve` only when the review is complete and
 every approval-critical proof held; `no_verdict` when incomplete, including
 any Behavior Proof left `not_checked`, `executed` without evidence, or
-`failed` without a result. Read `review_completion.blockers` and fix the
-cause; never hand-edit the envelope around it.
+`failed` without a result, and any Run Ledger problem (a gate that never
+passed, an envelope edited after the replay gate, a cited run that does not
+exist or disagrees with its outcome). Only then does it sign the result
+(`attestation.valid: true`); `review_state.py verify --input final.json` checks
+a signature. Read `review_completion.blockers` and fix the cause; never
+hand-edit the envelope around it. When `TRIDENT_RESULT_PATH` is set (trident-eval
+sets it), finalize also writes the signed result there and copies
+`$RUN_DIR/proofs` beside it.
 
-**Completion:** `final.json` has a verdict, and cleanup is verified.
+**Completion:** `final.json` has a verdict and an attestation block, and cleanup
+is verified.
 
 ## 8. Render and publish only on request
 
@@ -267,7 +292,7 @@ requires an explicit user request in the current task.
 
 ## Completion criteria
 
-Finish only when all four stage gates passed, the snapshot is current, every
+Finish only when all four stage gates passed and are in the Run Ledger, the snapshot is current, every
 manifest entry is accounted for, every planned check and proof has a finished
 disposition, every reported blocker was confirmed by replay, the System Map is
 stamped, `final.json` has a verdict other than `no_verdict` or names the
@@ -285,3 +310,4 @@ cleaned up.
 - [references/tool-playbook.md](references/tool-playbook.md): finding how to run things, quick and deep modes.
 - [references/removal-plan.md](references/removal-plan.md): Removal Gate evidence matrix.
 - [references/evidence-basis.md](references/evidence-basis.md): research behind the design.
+- `scripts/run_ledger.py`: the Run Ledger (`exec`, `show`), gate chain, and result signing.
