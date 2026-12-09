@@ -131,7 +131,7 @@ def scored(env, tmp_path):
     seeded_trial1 = envelope([
         finding("COR-1", "calc.py", 3, run_test),                                  # true positive
         finding("COR-2", "calc.py", 3, f"{PY} -c 'print(1)'"),                     # recipe passes at head
-        finding("COR-3", "other.py", 10, run_test),                                # wrong location
+        finding("COR-3", "other.py", 10, f"{PY} -c 'print(1)'"),                   # wrong location, does not reproduce
         finding("COR-4", "calc.py", 2, run_test, classification="P3"),             # non-blocking -> near miss
     ])
     put_fixture(fixtures, "py-seeded-1", 1, seeded_trial1, {"cor/test_total.py": PROOF_TEST})

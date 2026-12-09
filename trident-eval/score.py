@@ -12,7 +12,8 @@ mirroring ``review_state.py``'s ``_is_blocking``.
 
 On a bug case a blocking finding is a true positive only if all hold:
 (a) its path is a ground-truth file and, when ground-truth lines exist, its line
-range overlaps one within --line-tolerance; (b) its Proof Recipe, re-run by the
+range overlaps one within --line-tolerance (off-target findings are still
+re-run: one that reproduces is an extra_bug_candidate, otherwise wrong_location); (b) its Proof Recipe, re-run by the
 harness in a fresh detached worktree, fails at the buggy head with output
 matching its failure_signature; (c) passes at base; (d) passes at fix.
 Otherwise it is a false positive tagged with the first failed check:
@@ -220,9 +221,8 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
         if not bug:
             finding.update(tag="needs_adjudication")
             adjudicate(finding, signature, rulings)
-        elif not location_hits(loc.get("path"), loc.get("start_line"), loc.get("end_line"), gt, args.line_tolerance):
-            finding.update(verdict="fp", tag="wrong_location")
         else:
+            on_target = location_hits(loc.get("path"), loc.get("start_line"), loc.get("end_line"), gt, args.line_tolerance)
             if resolved is None:
                 resolved = C.materialize(case, args.work_dir)
                 for key, want in (("base", resolved.base), ("buggy_head", resolved.buggy_head), ("fix", resolved.fix)):
@@ -230,6 +230,10 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
                         raise C.CaseError(f"{case['case_id']}: run {key} {run[key]} differs from materialized {want}")
             scratch = args.work_dir / "scratch" / "score" / case["case_id"]
             tag, details = recheck_finding(item, resolved, trial_dir / "proofs", scratch)
+            if not on_target:
+                # Off the ground truth: a recipe that reproduces (fails at head, passes at
+                # base) may be a different real bug; anything else is a wrong-location FP.
+                tag = "extra_bug_candidate" if tag in {None, "extra_bug_candidate"} else "wrong_location"
             finding.update(verdict="tp" if tag is None else "fp", tag=tag, replay=details)
             if tag in ADJUDICABLE:
                 adjudicate(finding, signature, rulings)
