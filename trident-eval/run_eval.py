@@ -40,7 +40,9 @@ import cases as C  # noqa: E402
 STDERR_TAIL = 4000
 PROMPT = (
     "Read {trident}/SKILL.md and follow it exactly, using the scripts in {trident}/scripts, "
-    "to review the local range {base}..{head} in this repository (deep depth). Do not publish anything."
+    "to review the local range {base}..{head} in this repository (deep depth). Do not publish anything. "
+    "This is an unattended run: start every subagent in the foreground and wait for it to finish; "
+    "the session ends when you stop, so never leave Provers or Replay running in the background."
 )
 
 
@@ -75,7 +77,9 @@ def run_claude(case: dict[str, Any], resolved: C.Resolved, trial_dir: Path, args
     command = [args.claude_bin, "-p", prompt, "--output-format", "json", "--permission-mode", "bypassPermissions"]
     if args.model:
         command += ["--model", args.model]
-    env = {**os.environ, "TRIDENT_RESULT_PATH": str(final_path), "TRIDENT_EVAL": "1"}
+    env = {**os.environ, "TRIDENT_RESULT_PATH": str(final_path), "TRIDENT_EVAL": "1",
+           # Headless Claude Code stops background subagents 10 minutes after the last turn.
+           "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}
     scratch = args.work_dir / "scratch" / "runs" / args.label / case["case_id"]
     record: dict[str, Any] = {"prompt": prompt, "command": command[:1] + ["-p", "<prompt>"] + command[3:]}
     with C.detached_worktree(resolved.mirror, resolved.buggy_head, scratch, name=f"t{trial_dir.name}") as worktree:

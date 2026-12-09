@@ -170,24 +170,37 @@ def test_scoring_classifies_each_finding(scored):
     assert not seeded[1]["detected"] and not seeded[1]["failed"]           # false negative
     assert seeded[2]["failed"] and seeded[2]["failure"] == "final.json missing"
     clean = scores["cases"]["py-clean-1"]["trials"]
-    assert [(f["verdict"], f["tag"]) for f in clean[0]["findings"]] == [("fp", "needs_adjudication")]
+    assert [(f["verdict"], f["tag"]) for f in clean[0]["findings"]] == [("pending", "needs_adjudication")]
     assert clean[1]["failed"] and "verify exit 3" in clean[1]["failure"]
 
 
 def test_scoring_metrics(scored):
     _, scores, _ = scored
     m = scores["metrics"]
-    assert (m["tp_findings"], m["fp_findings"]) == (1, 3)
-    assert m["precision"] == pytest.approx(0.25)
+    assert (m["tp_findings"], m["fp_findings"], m["pending_findings"]) == (1, 2, 1)
+    assert m["precision"] == pytest.approx(1 / 3)          # pending clean-case finding excluded
+    assert m["precision_if_pending_fp"] == pytest.approx(0.25)
     assert m["recall"] == pytest.approx(1 / 3)            # failed runs count against recall
     assert m["false_negatives"] == 2 and m["detections"] == 1
     assert m["failed_runs"] == 2
     assert m["pass_all_k"] == 0.0 and m["mean_detection_rate"] == pytest.approx(1 / 3)
-    assert m["taxonomy"] == {"failed_run": 2, "needs_adjudication": 1, "passes_at_head": 1, "wrong_location": 1}
+    assert m["taxonomy"] == {"failed_run": 2, "pending:needs_adjudication": 1, "passes_at_head": 1, "wrong_location": 1}
     assert m["cost_total_usd"] == pytest.approx(12.0) and m["cost_per_tp_usd"] == pytest.approx(12.0)
     assert m["wall_p50_s"] == pytest.approx(60.0)
-    assert m["fp_per_pr_mean"] == pytest.approx(3 / 4)    # 4 non-failed runs
+    assert m["fp_per_pr_mean"] == pytest.approx(2 / 4)    # 4 non-failed runs; pending not counted
     assert "python" in scores["by_language"]
+
+
+def test_adjudication_resolves_pending_findings():
+    finding = {}
+    score.adjudicate(finding, "SIG", {"SIG": {"verdict": "real", "note": "still fails on main"}})
+    assert finding["verdict"] == "real_extra"
+    other = {}
+    score.adjudicate(other, "SIG2", {"SIG": {"verdict": "real"}})
+    assert other["verdict"] == "pending"
+    wrong = {}
+    score.adjudicate(wrong, "SIG", {"SIG": {"verdict": "fp"}})
+    assert wrong["verdict"] == "fp"
 
 
 def test_replay_failure_taxonomy_base_and_fix(env, tmp_path):
@@ -206,7 +219,7 @@ def test_replay_failure_taxonomy_base_and_fix(env, tmp_path):
         "if os.environ['TRIDENT_SIDE'] in ('head', 'fix'):\n"
         "    print('TOTAL_WRONG'); raise SystemExit(1)\n")
     tag, _ = score.recheck_finding(item, resolved, root, env.work_dir / "scratch")
-    assert tag == "fails_at_fix"
+    assert tag == "extra_bug_candidate"
 
 
 def test_location_tolerance():

@@ -17,8 +17,19 @@ harness in a fresh detached worktree, fails at the buggy head with output
 matching its failure_signature; (c) passes at base; (d) passes at fix.
 Otherwise it is a false positive tagged with the first failed check:
 wrong_location, no_recipe, passes_at_head, signature_mismatch, fails_at_base,
-fails_at_fix, env_error or timeout. Any blocking finding on a clean case is a
-false positive tagged needs_adjudication.
+env_error or timeout.
+
+Two outcomes are not counted as false positives automatically, because the
+finding may be a real bug the ground truth does not list:
+- extra_bug_candidate: on a bug case, the recipe fails at the buggy head with
+  its signature and passes at base, but still fails at fix (the reference fix
+  did not fix it; it is a different defect);
+- needs_adjudication: any blocking finding on a clean case.
+They stay `pending` until `<cases-dir>/adjudications.json` resolves them by
+failure_signature: {"<case_id>": {"<failure_signature>": {"verdict": "real"|"fp",
+"note": "..."}}}. `real` counts as a correct finding for precision (not for
+recall); `fp` counts as a false positive. Precision excludes pending findings;
+`precision_if_pending_fp` is the worst case.
 
 A bug-case trial with no true positive is a false negative. Non-blocking
 results and Unproven risks that land on the ground truth are counted as
@@ -146,6 +157,8 @@ def recheck_finding(item: dict[str, Any], resolved: C.Resolved, proof_root: Path
             continue
         if side == "head":
             return ("signature_mismatch" if outcome == "fail" else "passes_at_head"), details
+        if side == "fix":
+            return "extra_bug_candidate", details
         return f"fails_at_{side}", details
     return None, details
 
@@ -166,6 +179,22 @@ def near_misses(final: dict[str, Any], gt: dict[str, Any], tolerance: int) -> li
     return hits
 
 
+ADJUDICABLE = {"extra_bug_candidate", "needs_adjudication"}
+
+
+def adjudicate(finding: dict[str, Any], signature: str | None, rulings: dict[str, Any]) -> None:
+    """Resolve an adjudicable finding from adjudications.json, else leave it pending."""
+    ruling = (rulings or {}).get(signature or "") or {}
+    verdict = ruling.get("verdict")
+    finding["failure_signature"] = signature
+    if verdict == "real":
+        finding.update(verdict="real_extra", adjudication=ruling.get("note"))
+    elif verdict == "fp":
+        finding.update(verdict="fp", adjudication=ruling.get("note"))
+    else:
+        finding["verdict"] = "pending"
+
+
 def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace) -> dict[str, Any]:
     run, final, failure = load_run(trial_dir, args.skip_signature_check)
     claude = run.get("claude") or {}
@@ -173,7 +202,7 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
         "trial": run.get("trial"), "failed": failure is not None, "failure": failure,
         "cost_usd": claude.get("total_cost_usd"), "wall_ms": claude.get("duration_ms") or run.get("wall_ms"),
         "num_turns": claude.get("num_turns"), "verdict": (final or {}).get("review_verdict"),
-        "tp": 0, "fp": 0, "detected": False, "near_miss": 0, "findings": [],
+        "tp": 0, "fp": 0, "real_extra": 0, "pending": 0, "detected": False, "near_miss": 0, "findings": [],
     }
     if final is None:
         return trial
@@ -186,8 +215,11 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
         finding = {"id": item.get("id"), "title": item.get("title"), "axis": item.get("axis"),
                    "classification": item.get("classification"), "path": loc.get("path"),
                    "start_line": loc.get("start_line"), "end_line": loc.get("end_line")}
+        signature = (((item.get("proof") or {}).get("recipe") or {}).get("expect") or {}).get("failure_signature")
+        rulings = (getattr(args, "adjudications", None) or {}).get(case["case_id"]) or {}
         if not bug:
-            finding.update(verdict="fp", tag="needs_adjudication")
+            finding.update(tag="needs_adjudication")
+            adjudicate(finding, signature, rulings)
         elif not location_hits(loc.get("path"), loc.get("start_line"), loc.get("end_line"), gt, args.line_tolerance):
             finding.update(verdict="fp", tag="wrong_location")
         else:
@@ -199,9 +231,13 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
             scratch = args.work_dir / "scratch" / "score" / case["case_id"]
             tag, details = recheck_finding(item, resolved, trial_dir / "proofs", scratch)
             finding.update(verdict="tp" if tag is None else "fp", tag=tag, replay=details)
+            if tag in ADJUDICABLE:
+                adjudicate(finding, signature, rulings)
         trial["findings"].append(finding)
     trial["tp"] = sum(1 for f in trial["findings"] if f["verdict"] == "tp")
     trial["fp"] = sum(1 for f in trial["findings"] if f["verdict"] == "fp")
+    trial["real_extra"] = sum(1 for f in trial["findings"] if f["verdict"] == "real_extra")
+    trial["pending"] = sum(1 for f in trial["findings"] if f["verdict"] == "pending")
     trial["detected"] = trial["tp"] > 0
     if bug:
         trial["near_miss"] = len(near_misses(final, gt, args.line_tolerance))
@@ -217,8 +253,11 @@ def aggregate(case_scores: dict[str, dict[str, Any]]) -> dict[str, Any]:
     bug_trials = [t for c in bug_cases for t in c["trials"]]
     tp = sum(t["tp"] for t in trials)
     fp = sum(t["fp"] for t in trials)
+    real_extra = sum(t.get("real_extra", 0) for t in trials)
+    pending = sum(t.get("pending", 0) for t in trials)
     detections = sum(1 for t in bug_trials if t["detected"])
-    precision = ratio(tp, tp + fp)
+    precision = ratio(tp + real_extra, tp + real_extra + fp)
+    precision_if_pending_fp = ratio(tp + real_extra, tp + real_extra + fp + pending)
     recall = ratio(detections, len(bug_trials))
     f1 = 2 * precision * recall / (precision + recall) if precision and recall else (0.0 if precision is not None and recall is not None else None)
     fp_per_pr = [t["fp"] for t in ok_trials]
@@ -227,15 +266,17 @@ def aggregate(case_scores: dict[str, dict[str, Any]]) -> dict[str, Any]:
     taxonomy: dict[str, int] = {}
     for t in trials:
         for f in t["findings"]:
-            if f["verdict"] == "fp":
-                taxonomy[f["tag"]] = taxonomy.get(f["tag"], 0) + 1
+            if f["verdict"] in {"fp", "pending", "real_extra"}:
+                key = f["tag"] if f["verdict"] == "fp" else f"{f['verdict']}:{f['tag']}"
+                taxonomy[key] = taxonomy.get(key, 0) + 1
         if t["failed"]:
             taxonomy["failed_run"] = taxonomy.get("failed_run", 0) + 1
     total_cost = sum(costs)
     return {
         "cases": len(case_scores), "bug_cases": len(bug_cases), "clean_cases": len(case_scores) - len(bug_cases),
         "runs": len(trials), "failed_runs": len(trials) - len(ok_trials),
-        "tp_findings": tp, "fp_findings": fp, "detections": detections, "false_negatives": len(bug_trials) - detections,
+        "tp_findings": tp, "fp_findings": fp, "real_extra_findings": real_extra, "pending_findings": pending,
+        "precision_if_pending_fp": precision_if_pending_fp, "detections": detections, "false_negatives": len(bug_trials) - detections,
         "near_miss": sum(t["near_miss"] for t in bug_trials),
         "precision": precision, "recall": recall, "f1": f1,
         "fp_per_pr_mean": statistics.fmean(fp_per_pr) if fp_per_pr else None,
@@ -294,7 +335,8 @@ def render_md(scores: dict[str, Any]) -> str:
         "|---|---|",
         f"| Cases (bug / clean) | {m['cases']} ({m['bug_cases']} / {m['clean_cases']}) |",
         f"| Runs (failed) | {m['runs']} ({m['failed_runs']}) |",
-        f"| Blocking precision | {fmt(m['precision'], pct=True)} ({m['tp_findings']} TP / {m['fp_findings']} FP findings) |",
+        f"| Blocking precision | {fmt(m['precision'], pct=True)} ({m['tp_findings']} TP + {m['real_extra_findings']} extra real / {m['fp_findings']} FP findings) |",
+        f"| Pending adjudication (worst-case precision) | {m['pending_findings']} ({fmt(m['precision_if_pending_fp'], pct=True)}) |",
         f"| Recall (bug trials detected) | {fmt(m['recall'], pct=True)} ({m['detections']} / {m['detections'] + m['false_negatives']}) |",
         f"| F1 | {fmt(m['f1'], pct=True)} |",
         f"| FP per PR mean / p90 | {fmt(m['fp_per_pr_mean'])} / {fmt(m['fp_per_pr_p90'])} |",
@@ -311,7 +353,7 @@ def render_md(scores: dict[str, Any]) -> str:
     ]
     for language, lm in sorted(scores["by_language"].items()):
         lines.append(f"| {language} | {lm['cases']} | {fmt(lm['precision'], pct=True)} | {fmt(lm['recall'], pct=True)} | {fmt(lm['fp_per_pr_mean'])} | {lm['failed_runs']} |")
-    lines += ["", "## False-positive taxonomy", ""]
+    lines += ["", "## Finding taxonomy (false positives; pending: and real_extra: are not)", ""]
     lines += [f"- `{tag}`: {count}" for tag, count in m["taxonomy"].items()] or ["- none"]
     lines += ["", "## Per case", "", "| Case | Kind | Lang | Detected | TP | FP | Failed |", "|---|---|---|---|---|---|---|"]
     for case in scores["cases"].values():
@@ -328,6 +370,8 @@ def score(results: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.work_dir is None:
         args.work_dir = Path(manifest.get("work_dir") or C.DEFAULT_WORK_DIR)
     cases = C.load_cases(cases_dir)
+    rulings_path = cases_dir / "adjudications.json"
+    args.adjudications = json.loads(rulings_path.read_text(encoding="utf-8")) if rulings_path.is_file() else {}
     case_scores: dict[str, dict[str, Any]] = {}
     skipped: dict[str, str] = {}
     for case_dir in sorted(p for p in results.iterdir() if p.is_dir()):
