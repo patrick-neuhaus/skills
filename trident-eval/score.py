@@ -136,9 +136,18 @@ def load_run(trial_dir: Path, skip_signature: bool) -> tuple[dict[str, Any], dic
 
 # ---------------------------------------------------------------- finding replay
 
-def recheck_finding(item: dict[str, Any], resolved: C.Resolved, proof_root: Path, scratch: Path) -> tuple[str | None, dict[str, Any]]:
-    """Re-run a finding's recipe at head (fail), base (pass), fix (pass). Return (fp tag or None, details)."""
+def recheck_finding(item: dict[str, Any], resolved: C.Resolved, proof_root: Path, scratch: Path,
+                    env_setup: list[str] | None = None) -> tuple[str | None, dict[str, Any]]:
+    """Re-run a finding's recipe at head (fail), base (pass), fix (pass). Return (fp tag or None, details).
+
+    A recipe with no setup assumed the Prover's prepared worktree (installed
+    dependencies). The harness then prepares the fresh worktree with the case
+    oracle's setup, so scoring judges the claim and not the install step; the
+    finding is marked `recipe_not_cold` so the gap stays visible.
+    """
     recipe = (item.get("proof") or {}).get("recipe") or {}
+    if not recipe.get("setup") and env_setup:
+        recipe = {**recipe, "setup": list(env_setup)}
     signature = (recipe.get("expect") or {}).get("failure_signature")
     if not recipe.get("command"):
         return "no_recipe", {}
@@ -229,7 +238,11 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
                     if run.get(key) and run[key] != want:
                         raise C.CaseError(f"{case['case_id']}: run {key} {run[key]} differs from materialized {want}")
             scratch = args.work_dir / "scratch" / "score" / case["case_id"]
-            tag, details = recheck_finding(item, resolved, trial_dir / "proofs", scratch)
+            original_recipe = (item.get("proof") or {}).get("recipe") or {}
+            env_setup = (case.get("oracle") or {}).get("setup") or []
+            tag, details = recheck_finding(item, resolved, trial_dir / "proofs", scratch, env_setup)
+            if not original_recipe.get("setup") and env_setup:
+                finding["recipe_not_cold"] = True
             if not on_target:
                 # Off the ground truth: a recipe that reproduces (fails at head, passes at
                 # base) may be a different real bug; anything else is a wrong-location FP.
