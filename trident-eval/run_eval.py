@@ -170,6 +170,11 @@ def run_one(case: dict[str, Any], resolved: C.Resolved, trial: int, args: argpar
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         record = RUNNERS[args.runner](case, resolved, trial_dir, args)
+    except (FileNotFoundError, PermissionError) as exc:
+        # The runner could not even start (e.g. `claude` not on PATH under launchd).
+        # That says nothing about Trident: leave no run.json so a resume retries it.
+        shutil.rmtree(trial_dir, ignore_errors=True)
+        raise SystemExit(f"runner could not start for {case['case_id']} trial {trial}: {exc}")
     except Exception as exc:  # noqa: BLE001 - a crash is recorded as a failed run, never as clean
         record = {"exit_code": None, "timed_out": False, "error": f"{type(exc).__name__}: {exc}", "claude": {"parsed": False}}
     run = {
