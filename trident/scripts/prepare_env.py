@@ -141,22 +141,28 @@ def node_spec(*dirs: Path) -> tuple[str | None, str | None]:
 
 
 def match_node(spec: str | None, nvm_dir: Path) -> Path | None:
-    """Pick an installed nvm Node matching the spec; None when nothing fits.
+    """The first of ``node_candidates``; None when nothing fits."""
+    candidates = node_candidates(spec, nvm_dir)
+    return candidates[0] if candidates else None
+
+
+def node_candidates(spec: str | None, nvm_dir: Path) -> list[Path]:
+    """Installed nvm Node ``bin`` dirs matching the spec, preferred first; [] when nothing fits.
 
     Exact or prefix versions (``18``, ``v18.17``, ``18.17.0``) match by prefix;
     ``^``/``~`` keep the major; ``>=`` takes the highest installed at or above
     it. Aliases such as ``lts/*`` are not resolved.
     """
     if not spec:
-        return None
+        return []
     versions_dir = nvm_dir / "versions" / "node"
     if not versions_dir.is_dir():
-        return None
+        return []
     installed = sorted((p for p in versions_dir.iterdir() if (p / "bin" / "node").exists()), key=lambda p: _version_tuple(p.name), reverse=True)
     spec = spec.strip().split("||")[0].strip()
     wanted = _version_tuple(spec)
     if not wanted:
-        return None
+        return []
     if spec.startswith(">="):
         candidates = [p for p in installed if _version_tuple(p.name) >= wanted]
     elif spec[0] in "^~":
@@ -164,8 +170,36 @@ def match_node(spec: str | None, nvm_dir: Path) -> Path | None:
     elif re.fullmatch(r"v?\d+(\.\d+){0,2}(\.x)?", spec):
         candidates = [p for p in installed if _version_tuple(p.name)[: len(wanted)] == wanted]
     else:
-        return None
-    return candidates[0] / "bin" if candidates else None
+        return []
+    return [p / "bin" for p in candidates]
+
+
+def resolve_js_manager(manager: str, declared: str, candidates: list[Path]) -> tuple[Path | None, str, str | None]:
+    """Pick the Node bin dir and command prefix that can actually run pnpm/yarn.
+
+    A Node matching the version spec may ship neither the manager nor corepack
+    (Node 25+ dropped corepack), and launchd/headless shells have no nvm shims.
+    Prefer corepack when ``packageManager`` pins a version (it runs exactly that
+    version), else the manager binary itself; fall back to PATH. Returns
+    (bin dir or None for PATH, command prefix, problem note or None).
+    """
+    if manager == "npm":
+        return (candidates[0] if candidates else None), "", None
+    corepack = "COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack "
+    pinned = bool(declared) and declared.split("@")[0] == manager and "@" in declared
+    for bin_dir in candidates:
+        if pinned and (bin_dir / "corepack").exists():
+            return bin_dir, corepack, None
+        if (bin_dir / manager).exists():
+            return bin_dir, "", None
+    if pinned and shutil.which("corepack"):
+        return (candidates[0] if candidates else None), corepack, None
+    if shutil.which(manager):
+        return (candidates[0] if candidates else None), "", None
+    for bin_dir in candidates:
+        if (bin_dir / "corepack").exists():
+            return bin_dir, corepack, None
+    return (candidates[0] if candidates else None), "", f"{manager} not found in any matching Node install or PATH"
 
 
 def tool_version(command: str, path_prepend: list[str]) -> str | None:
@@ -385,7 +419,16 @@ def prepare_one(plan: dict[str, Any], root: Path, runner: Runner, nvm_dir: Path,
     toolchain = None
     if plan["family"] == "node":
         spec, source = node_spec(directory, root)
-        node_bin = match_node(spec, nvm_dir)
+        candidates = node_candidates(spec, nvm_dir)
+        if not candidates and plan["manager"] != "npm":
+            candidates = node_candidates(">=0", nvm_dir)
+        declared = str(read_json(directory / "package.json").get("packageManager") or "")
+        node_bin, manager_prefix, problem = resolve_js_manager(plan["manager"], declared, candidates)
+        if problem:
+            report["notes"].append(problem)
+        if manager_prefix:
+            report["notes"].append(f"running {plan['manager']} through corepack ({declared})")
+        plan = {**plan, "command": manager_prefix + plan["command"]}
         if node_bin:
             path_prepend.append(str(node_bin))
         elif spec:

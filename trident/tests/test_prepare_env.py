@@ -387,3 +387,34 @@ class PossibleDuplicateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResolveJsManagerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.new = base / "v26" / "bin"
+        self.old = base / "v22" / "bin"
+        for d in (self.new, self.old):
+            d.mkdir(parents=True)
+        (self.old / "corepack").touch()
+        (self.old / "pnpm").touch()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_skips_a_node_without_corepack_or_the_manager(self):
+        from prepare_env import resolve_js_manager
+        bin_dir, prefix, problem = resolve_js_manager("pnpm", "pnpm@10.32.1", [self.new, self.old])
+        self.assertEqual(bin_dir, self.old)
+        self.assertIn("corepack", prefix)
+        self.assertIsNone(problem)
+
+    def test_unpinned_manager_uses_the_binary(self):
+        from prepare_env import resolve_js_manager
+        bin_dir, prefix, _ = resolve_js_manager("pnpm", "", [self.new, self.old])
+        self.assertEqual((bin_dir, prefix), (self.old, ""))
+
+    def test_npm_keeps_the_first_match(self):
+        from prepare_env import resolve_js_manager
+        self.assertEqual(resolve_js_manager("npm", "", [self.new, self.old])[0], self.new)
