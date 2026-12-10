@@ -37,8 +37,11 @@ Work in this order:
 
 1. Prepare. If execution trust does not allow running this PR's code, skip to
    step 5 and mark every proof `blocked` with reason `untrusted_fork_code`.
-   Otherwise install dependencies with the repository's own lockfile command
-   and confirm the related existing tests run at head. Record their result as
+   Otherwise prepare your worktree, and any base checkout you create, with
+   `python3 {TRIDENT_SCRIPTS}/prepare_env.py --worktree <worktree> [--cwd <subdir>] --run-dir {RUN_DIR} --json`
+   instead of installing by hand (cached, lockfile-exact). A recipe may rely
+   only on what a fresh worktree prepared this way has: put anything else
+   (codegen, a build step, a fixture service) in its `setup`. Then confirm the related existing tests run at head. Record their result as
    the `existing-tests-at-head` proof, with the command and output excerpt.
 2. Prove the change works. For each affected flow in your scope, and one
    representative per equivalence class, drive it from its real entry point to

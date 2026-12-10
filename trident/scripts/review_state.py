@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
+from difflib import SequenceMatcher
 from typing import Any
 
 
@@ -179,6 +181,81 @@ def unproven_risks(envelope: dict[str, Any]) -> list[dict[str, Any]]:
         elif proof.get("replay_state") == "mismatch":
             risks.append({"kind": "replay_mismatch", "title": proof.get("proof_id"), "severity": None, "reason": "Replay's rerun disagreed with the Prover's outcome", "path": None})
     return risks
+
+
+DUPLICATE_TEXT_RATIO = 0.85
+
+
+def _norm_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _line_range(item: dict[str, Any]) -> tuple[int, int] | None:
+    location = item.get("location") or {}
+    start = location.get("start_line")
+    if not isinstance(start, int):
+        return None
+    end = location.get("end_line")
+    return start, end if isinstance(end, int) and end >= start else start
+
+
+def _same_root_cause(a: dict[str, Any], b: dict[str, Any]) -> str | None:
+    sig_a = _norm_text((((a.get("proof") or {}).get("recipe") or {}).get("expect") or {}).get("failure_signature"))
+    sig_b = _norm_text((((b.get("proof") or {}).get("recipe") or {}).get("expect") or {}).get("failure_signature"))
+    if sig_a and sig_a == sig_b:
+        return "same failure_signature"
+    for field in ("claim", "title"):
+        text_a, text_b = _norm_text(a.get(field)), _norm_text(b.get(field))
+        if text_a and text_b and SequenceMatcher(None, text_a, text_b).ratio() >= DUPLICATE_TEXT_RATIO:
+            return f"near-identical {field}"
+    return None
+
+
+def possible_duplicates(envelope: dict[str, Any]) -> list[dict[str, Any]]:
+    """Verified results that likely share one root cause, for the orchestrator to merge.
+
+    Two results are candidates when they sit in the same file, their line ranges
+    overlap, and their failure signatures match or their claims (or titles) are
+    near-identical. Grouped transitively. Advisory only: nothing is dropped.
+    """
+    items = [item for item in _verified_results(envelope) if (item.get("location") or {}).get("path") and _line_range(item)]
+    parent = list(range(len(items)))
+    reasons: dict[int, set[str]] = {}
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(items):
+        for j in range(i + 1, len(items)):
+            b = items[j]
+            if a["location"]["path"] != b["location"]["path"]:
+                continue
+            (a0, a1), (b0, b1) = _line_range(a), _line_range(b)  # type: ignore[misc]
+            if a0 > b1 or b0 > a1:
+                continue
+            reason = _same_root_cause(a, b)
+            if reason:
+                root_i, root_j = find(i), find(j)
+                parent[root_j] = root_i
+                reasons.setdefault(root_i, set()).add(reason)
+                reasons[root_i].update(reasons.pop(root_j, set()) if root_j != root_i else set())
+    groups: dict[int, list[int]] = {}
+    for i in range(len(items)):
+        groups.setdefault(find(i), []).append(i)
+    duplicates = []
+    for root, members in groups.items():
+        if len(members) < 2:
+            continue
+        duplicates.append({
+            "ids": [items[i].get("id") for i in members],
+            "titles": [items[i].get("title") for i in members],
+            "path": items[members[0]]["location"]["path"],
+            "reason": ", ".join(sorted(reasons.get(root, set()))) or "overlapping range",
+        })
+    return duplicates
 
 
 def finalize_ids(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -358,6 +435,11 @@ def render_developer_review(envelope: dict[str, Any]) -> str:
             lines.append(f"  - Proof: {_proof_line(item.get('proof'))}")
     else:
         lines.append("- None")
+    duplicates = possible_duplicates(state)
+    if duplicates:
+        lines.extend(["", "### Possible duplicates (merge before posting; nothing was dropped)"])
+        for group in duplicates:
+            lines.append(f"- {', '.join(str(i) for i in group['ids'])} — {group['path']}: {group['reason']}")
     risks = unproven_risks(state)
     if risks:
         lines.extend(["", "### Unproven risks (need a human or a runnable environment)"])
@@ -433,6 +515,7 @@ def finalize(envelope: dict[str, Any]) -> dict[str, Any]:
     """Apply the proof gate, assign IDs, derive the verdict, and render both views."""
     state = derive_verdict(finalize_ids(apply_proof_gate(envelope)))
     state["unproven_risks"] = unproven_risks(state)
+    state["possible_duplicates"] = possible_duplicates(state)
     state["render"] = {
         "developer_review": render_developer_review(envelope),
         "remediation_markdown": render_remediation_markdown(envelope),
@@ -447,7 +530,7 @@ def attestation_check(envelope_path: "Path", envelope: dict[str, Any], run_dir: 
     replay gate passed; every executed proof must cite intact ledger runs; every
     verified run-level result must match a confirmed replay record.
     """
-    from run_ledger import exec_entries, file_sha256, proof_exec_problems, recipe_hash, replay_records, verify_gate_chain
+    from run_ledger import exec_entries, file_sha256, proof_exec_problems, recipe_hash, replay_records, unprepared_replay_problem, verify_gate_chain
 
     gates, problems = verify_gate_chain(run_dir)
     input_sha = file_sha256(envelope_path)
@@ -465,6 +548,8 @@ def attestation_check(envelope_path: "Path", envelope: dict[str, Any], run_dir: 
             record = replays.get(recipe_hash(proof.get("recipe")))
             if not record or record.get("state") != "confirmed":
                 problems.append(f"result {item.get('title') or item.get('id')}: verified without a confirmed replay record")
+            elif (reason := unprepared_replay_problem(proof.get("recipe"), record)):
+                problems.append(f"result {item.get('title') or item.get('id')}: {reason}")
     summary = {
         "run_dir": str(run_dir),
         "input_sha256": input_sha,

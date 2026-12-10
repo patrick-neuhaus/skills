@@ -29,6 +29,10 @@ Converge and trident-eval reject any result `finalize --run-dir` did not sign.
   It prints the output and `TRIDENT_EXEC exec_id=...`; cite those ids in the
   proof's `exec_ids`. The cited command asserts the intended behavior: `held`
   means its last cited run exited 0, `failed` means it exited non-zero.
+- Prepare every worktree (Prover, base, Replay) with
+  `python3 scripts/prepare_env.py --worktree <worktree> [--cwd <subdir>] --run-dir "$RUN_DIR" --json`,
+  never a hand-run install. It runs the lockfile-exact install with the
+  repository's Node version and clones cached dependencies on a hit.
 - Each stage ends with its gate command passing; a passing gate is recorded in
   a hash chain. Fix the listed violations; never edit an artifact to make a
   gate pass without doing the work, and never edit the envelope after the
@@ -191,7 +195,8 @@ flow is assigned to exactly one Prover scope, within the agent ceiling.
 ## 5. Prove
 
 Dispatch [prompts/prover-prompt.md](prompts/prover-prompt.md), one Prover per
-scope, in parallel, each in its own detached worktree under `$RUN_DIR`. A
+scope, in parallel, each in its own detached worktree under `$RUN_DIR`, prepared with
+`scripts/prepare_env.py`. A
 Prover first proves the change works (essential path of each flow, required
 proofs, stress), then proves or drops each suspicion with a Proof Recipe.
 Run [prompts/spec-alignment-prompt.md](prompts/spec-alignment-prompt.md) when
@@ -224,12 +229,13 @@ every provisional result carries a Proof Recipe or an allowed
 Create fresh detached worktrees at head and base. Write every recipe to
 `$RUN_DIR/proofs.json`. Dispatch [prompts/replay-prompt.md](prompts/replay-prompt.md)
 as a new agent that has not seen the Provers' output: it audits each recipe
-without the Prover's reasoning, runs `scripts/replay_proofs.py`, re-traces
+without the Prover's reasoning, runs `scripts/replay_proofs.py --prepare`, re-traces
 traced claims, and sets each result to `verified`, `rejected`, or
 `insufficient_evidence`. Disagreements are settled by one more discriminating
 run, never by debate. It runs `replay_proofs.py` with `--run-dir "$RUN_DIR"` so
 each replayed recipe is recorded by content hash; the replay gate refuses a
-verified result whose exact recipe was not replayed and confirmed. Run this
+verified result whose exact recipe was not replayed and confirmed, and one
+whose recipe has no `setup` unless that replay ran with `--prepare`. Run this
 even when there are zero results: the Replay agent still reruns
 `affected-flow-e2e` and `existing-tests-at-head` through `run_ledger.py exec`
 with label `replay:<proof_id>` and records them in the proof's
@@ -274,6 +280,12 @@ a signature. Read `review_completion.blockers` and fix the cause; never
 hand-edit the envelope around it. When `TRIDENT_RESULT_PATH` is set (trident-eval
 sets it), finalize also writes the signed result there and copies
 `$RUN_DIR/proofs` beside it.
+
+`final.json` also lists `possible_duplicates`: verified results in the same
+file with overlapping lines and the same failure signature or a near-identical
+claim. Nothing is dropped for you. Merge each real duplicate group into one
+result (the others become `rejected` with a `cross_references` pointer), then
+rerun the replay gate and finalize.
 
 **Completion:** `final.json` has a verdict and an attestation block, and cleanup
 is verified.

@@ -27,6 +27,11 @@ Input (``--proofs``): JSON list, or an object with a ``proofs`` list. Each item:
 is expected to fail, ``failure_signature`` (a regular expression) must match its
 output, so a test that fails for an unrelated reason (syntax error, missing
 dependency) never confirms a claim.
+
+With ``--prepare``, each fresh worktree is prepared with ``prepare_env.py``
+(cached, lockfile-exact dependency install) for every recipe ``cwd`` before any
+recipe runs, so a recipe needs no install step of its own to run cold. The
+replay gate requires it for verified results whose recipe has no ``setup``.
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 SCHEMA_VERSION = "trident-replay-v1"
@@ -166,8 +171,34 @@ def classify(head: dict[str, Any], base: dict[str, Any] | None) -> str:
     return "preexisting"
 
 
-def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_root: Path) -> dict[str, Any]:
+Preparer = Callable[[Path, str], dict[str, Any]]
+
+
+def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_root: Path,
+           prepare: Preparer | None = None) -> dict[str, Any]:
     results = []
+    prepared: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def ensure(worktree: Path, recipe: dict[str, Any]) -> dict[str, Any] | None:
+        """Prepare a worktree once per recipe cwd; return the failing report, if any."""
+        if prepare is None:
+            return None
+        key = (str(worktree), str(recipe.get("cwd") or "."))
+        if key not in prepared:
+            prepared[key] = prepare(worktree, key[1])
+        report = prepared[key]
+        return None if report.get("ok") else report
+
+    def side(proof: dict[str, Any], name: str, worktree: Path) -> dict[str, Any]:
+        recipe = proof.get("recipe") or {}
+        expect = (recipe.get("expect") or {}).get(name, "skip")
+        if expect != "skip" and is_detached_worktree(worktree)[0]:
+            failed = ensure(worktree, recipe)
+            if failed:
+                return {"expected": expect, "outcome": "blocked", "matches_expectation": False,
+                        "reason": "prepare_env failed: " + "; ".join(failed.get("errors") or ["unknown"])}
+        return run_side(proof, name, worktree, proof_root)
+
     for proof in proofs:
         recipe = proof.get("recipe") or {}
         if not recipe.get("command"):
@@ -176,10 +207,10 @@ def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_ro
         if (recipe.get("expect") or {}).get("head", "skip") == "fail" and not (recipe.get("expect") or {}).get("failure_signature"):
             results.append({"id": proof.get("id"), "state": "blocked", "reason": "expected failure needs expect.failure_signature"})
             continue
-        head_result = run_side(proof, "head", head, proof_root)
+        head_result = side(proof, "head", head)
         base_result = None
         if base is not None and (recipe.get("expect") or {}).get("base", "skip") != "skip":
-            base_result = run_side(proof, "base", base, proof_root)
+            base_result = side(proof, "base", base)
         state = classify(head_result, base_result)
         results.append({
             "id": proof.get("id"),
@@ -187,9 +218,12 @@ def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_ro
             "differential": state,
             "head": head_result,
             "base": base_result,
+            "prepared": prepare is not None,
         })
     return {
         "schema_version": SCHEMA_VERSION,
+        "prepared": prepare is not None,
+        "environments": [{"worktree": k[0], "cwd": k[1], **{f: v.get(f) for f in ("ok", "manager", "cache", "seconds", "errors")}} for k, v in prepared.items()],
         "head_worktree": str(head),
         "base_worktree": str(base) if base else None,
         "results": results,
@@ -204,10 +238,18 @@ def main() -> int:
     parser.add_argument("--head-worktree", type=Path, required=True)
     parser.add_argument("--base-worktree", type=Path)
     parser.add_argument("--run-dir", type=Path, help="record each replayed recipe in the review's Run Ledger (required inside a Trident review)")
+    parser.add_argument("--prepare", action="store_true", help="prepare each fresh worktree with prepare_env.py before running recipes (required inside a Trident review)")
     args = parser.parse_args()
     data = json.loads(args.proofs.read_text(encoding="utf-8"))
     proofs = data.get("proofs", []) if isinstance(data, dict) else data
-    report = replay(proofs, args.head_worktree, args.base_worktree, args.proof_root)
+    preparer = None
+    if args.prepare:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from prepare_env import prepare as prepare_env  # noqa: PLC0415
+
+        def preparer(worktree: Path, cwd: str) -> dict[str, Any]:
+            return prepare_env(worktree, cwd, run_dir=args.run_dir)
+    report = replay(proofs, args.head_worktree, args.base_worktree, args.proof_root, prepare=preparer)
     if args.run_dir:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from run_ledger import record_replay

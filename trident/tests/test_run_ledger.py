@@ -122,7 +122,7 @@ class GateTests(LedgerTestCase):
                            "proof": {"level": "executed", "recipe": RECIPE, "replay": {"state": "confirmed"}}}]
         problems = gate_replay(env, exec_entries(self.run_dir), replay_records(self.run_dir))
         self.assertTrue(any("never replayed this exact recipe" in p for p in problems))
-        record_replay(self.run_dir, [{"id": "c1", "recipe": RECIPE}], {"results": [{"id": "c1", "state": "confirmed"}]})
+        record_replay(self.run_dir, [{"id": "c1", "recipe": RECIPE}], {"results": [{"id": "c1", "state": "confirmed", "prepared": True}]})
         self.assertEqual(gate_replay(env, exec_entries(self.run_dir), replay_records(self.run_dir)), [])
         changed = json.loads(json.dumps(env))
         changed["results"][0]["proof"]["recipe"]["expect"]["failure_signature"] = ".*"

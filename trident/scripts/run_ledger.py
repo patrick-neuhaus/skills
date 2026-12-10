@@ -212,7 +212,20 @@ def record_replay(run_dir: Path, proofs: list[dict[str, Any]], report: dict[str,
                 "differential": result.get("differential"),
                 "head_outcome": (result.get("head") or {}).get("outcome"),
                 "base_outcome": (result.get("base") or {}).get("outcome"),
+                "prepared": bool(result.get("prepared")),
             })
+
+
+def unprepared_replay_problem(recipe: dict[str, Any] | None, record: dict[str, Any] | None) -> str | None:
+    """A recipe without `setup` proves something only in a prepared worktree.
+
+    Such a recipe ran cold only if Replay prepared its fresh worktree with
+    `replay_proofs.py --prepare`; otherwise it may have passed only where a
+    Prover hand-installed dependencies.
+    """
+    if (recipe or {}).get("setup") or record is None or record.get("prepared") is True:
+        return None
+    return "recipe has no setup and its replay did not run with --prepare (rerun replay_proofs.py --prepare)"
 
 
 def replay_records(run_dir: Path) -> dict[str, dict[str, Any]]:

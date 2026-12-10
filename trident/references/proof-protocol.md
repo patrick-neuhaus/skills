@@ -63,7 +63,7 @@ proof:
     files:            # new files only; never overwrite repository files
       - source: cor-1/redelivery.test.ts          # under $RUN_DIR/proofs
         dest: src/billing/__trident__/redelivery.test.ts
-    setup: ["npm ci --prefer-offline --no-audit"]  # repository-native only
+    setup: []         # extra steps only; dependency install is prepare_env.py's job
     command: "npx vitest run src/billing/__trident__/redelivery.test.ts"
     cwd: "."
     timeout_seconds: 300
@@ -92,6 +92,10 @@ Recipe rules:
    introduced it (`introduced_by_change`) or it was already there
    (`preexisting`). Preexisting bugs are reported as non-blocking context unless
    the change makes them reachable or worse.
+6. Run cold. A recipe may depend only on what a fresh worktree prepared with
+   `scripts/prepare_env.py` has (lockfile-exact dependencies, the repository's
+   Node version). Never rely on something you installed by hand; put any
+   other step (codegen, build, a fixture service) in `setup`.
 
 ## Behavior Proofs: prove the change works
 
@@ -162,12 +166,13 @@ Replay replaces reading-based verification and the old judge stage.
 3. Run every surviving recipe:
 
    ```bash
-   python3 scripts/replay_proofs.py --proofs "$RUN_DIR/proofs.json" \
+   python3 scripts/replay_proofs.py --prepare --run-dir "$RUN_DIR" --proofs "$RUN_DIR/proofs.json" \
      --proof-root "$RUN_DIR/proofs" --head-worktree "$RUN_DIR/replay-head" \
      [--base-worktree "$RUN_DIR/replay-base"]
    ```
 
-   The script refuses branch checkouts, refuses to overwrite files, removes the
+   `--prepare` runs `prepare_env.py` on each fresh worktree for every recipe
+   `cwd` before any recipe runs. The script refuses branch checkouts, refuses to overwrite files, removes the
    files it added, records leftover worktree changes, and exits `2` when any
    recipe does not behave as predicted.
 4. Copy each replay result into `proof.replay` (`confirmed`, `mismatch`,
@@ -191,7 +196,8 @@ proof whose runs are missing, edited, timed out, or disagree with its outcome
 (`held` = last cited run exited 0; `failed` = it exited non-zero). Replay's
 reruns use the label `replay:<proof_id>` and go in `replay_exec_ids`.
 `replay_proofs.py --run-dir` records each replayed recipe by content hash, so a
-result can be verified only by a replay of its exact recipe. Finalize signs the
+result can be verified only by a replay of its exact recipe, and a recipe
+without `setup` only by a replay that ran with `--prepare`. Finalize signs the
 result only when the ledger shows every gate passed on the envelope it signs.
 
 ## Execution safety

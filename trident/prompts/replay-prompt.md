@@ -17,6 +17,10 @@ Change Context Brief: {CHANGE_CONTEXT_BRIEF}
 Claims, anchors, and Proof Recipes:
 {CLAIMS_AND_RECIPES}
 
+Prepare both worktrees before any rerun with
+`python3 {TRIDENT_SCRIPTS}/prepare_env.py --worktree <worktree> --run-dir {RUN_DIR} --json`;
+never install dependencies by hand.
+
 First, rerun `affected-flow-e2e` and `existing-tests-at-head` from the
 commands recorded in their evidence, in the head worktree, through the Run
 Ledger with your own label:
@@ -33,9 +37,11 @@ For each claim:
    something other than the claimed wrong outcome, or has a failure signature
    that an unrelated error could match. Record the reason.
 2. Run all surviving recipes with
-   `python3 {TRIDENT_SCRIPTS}/replay_proofs.py --run-dir {RUN_DIR} --proofs {RUN_DIR}/proofs.json --proof-root {RUN_DIR}/proofs --head-worktree {REPLAY_HEAD} [--base-worktree {REPLAY_BASE}]`.
+   `python3 {TRIDENT_SCRIPTS}/replay_proofs.py --prepare --run-dir {RUN_DIR} --proofs {RUN_DIR}/proofs.json --proof-root {RUN_DIR}/proofs --head-worktree {REPLAY_HEAD} [--base-worktree {REPLAY_BASE}]`.
    Copy each recipe into proofs.json exactly as the result carries it: the
    replay gate matches results to replay records by the recipe's content.
+   `--prepare` prepares each fresh worktree per recipe `cwd`; the gate refuses
+   a verified result whose recipe has no `setup` and was replayed without it.
 3. For `traced` claims, re-trace the path yourself from the entry point
    through every contract and confirm or reject it. Check the recorded
    execution blocker is real.
