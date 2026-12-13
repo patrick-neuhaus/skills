@@ -115,7 +115,7 @@ def apply_proof_gate(envelope: dict[str, Any]) -> dict[str, Any]:
         proof = item.get("proof") or {}
         replay_state = (proof.get("replay") or {}).get("state")
         if axis == "correctness":
-            if replay_state in {"mismatch", "rejected"}:
+            if replay_state in {"mismatch", "rejected", "overfit"}:
                 item.update({"status": "rejected", "id": None, "proof_gate": f"replay {replay_state}; dropped"})
                 continue
             if proof.get("level") not in REPORTABLE_LEVELS and item.get("classification") not in BLOCKING_CORRECTNESS:
@@ -530,7 +530,7 @@ def attestation_check(envelope_path: "Path", envelope: dict[str, Any], run_dir: 
     replay gate passed; every executed proof must cite intact ledger runs; every
     verified run-level result must match a confirmed replay record.
     """
-    from run_ledger import exec_entries, file_sha256, proof_exec_problems, recipe_hash, replay_records, unprepared_replay_problem, verify_gate_chain
+    from run_ledger import exec_entries, file_sha256, fix_check_problem, proof_exec_problems, recipe_hash, replay_records, unprepared_replay_problem, verify_gate_chain
 
     gates, problems = verify_gate_chain(run_dir)
     input_sha = file_sha256(envelope_path)
@@ -549,6 +549,8 @@ def attestation_check(envelope_path: "Path", envelope: dict[str, Any], run_dir: 
             if not record or record.get("state") != "confirmed":
                 problems.append(f"result {item.get('title') or item.get('id')}: verified without a confirmed replay record")
             elif (reason := unprepared_replay_problem(proof.get("recipe"), record)):
+                problems.append(f"result {item.get('title') or item.get('id')}: {reason}")
+            elif (reason := fix_check_problem(item, record)):
                 problems.append(f"result {item.get('title') or item.get('id')}: {reason}")
     summary = {
         "run_dir": str(run_dir),

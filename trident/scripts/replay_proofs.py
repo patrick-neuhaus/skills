@@ -23,6 +23,14 @@ Input (``--proofs``): JSON list, or an object with a ``proofs`` list. Each item:
                 "cwd": ".", "timeout_seconds": 300,
                 "expect": {"head": "fail", "base": "pass", "failure_signature": "charged 2 times"}}}
 
+Optional Candidate Fix: ``"candidate_fix": {"patch": "cor-1/fix.patch"}`` (a
+``git apply`` patch under the proof root, the smallest change that removes the
+claimed defect) with ``expect.fix: "pass"``. Replay applies it to the head
+worktree, reruns the recipe, and reverts it. A recipe that still fails with the
+fix applied asserts more than the claim (an incidental toast count, a timing, a
+log line) and is classified ``overfit``: it would also fail the real fix, so it
+does not confirm anything.
+
 ``expect.head``/``expect.base`` are ``pass``, ``fail``, or ``skip``. When a side
 is expected to fail, ``failure_signature`` (a regular expression) must match its
 output, so a test that fails for an unrelated reason (syntax error, missing
@@ -156,12 +164,47 @@ def run_side(proof: dict[str, Any], side: str, worktree: Path, proof_root: Path)
     }
 
 
-def classify(head: dict[str, Any], base: dict[str, Any] | None) -> str:
+def git_apply(worktree: Path, patch: Path, reverse: bool = False) -> tuple[bool, str]:
+    command = ["git", "apply", "--whitespace=nowarn"] + (["-R"] if reverse else []) + [str(patch)]
+    result = subprocess.run(command, cwd=worktree, text=True, capture_output=True, check=False)
+    return result.returncode == 0, (result.stdout + result.stderr)[-EXCERPT_CHARS:]
+
+
+def run_fix_side(proof: dict[str, Any], worktree: Path, proof_root: Path, runner: Callable[..., dict[str, Any]]) -> dict[str, Any] | None:
+    """Rerun the recipe with the Candidate Fix applied to the head worktree; None when there is none."""
+    recipe = proof.get("recipe") or {}
+    patch_rel = ((recipe.get("candidate_fix") or {}).get("patch") or "").strip()
+    expect = (recipe.get("expect") or {}).get("fix", "skip")
+    if not patch_rel and expect == "skip":
+        return None
+    if expect != "pass":
+        return {"expected": expect, "outcome": "blocked", "matches_expectation": False, "reason": "expect.fix must be pass when candidate_fix is set"}
+    if not patch_rel:
+        return {"expected": expect, "outcome": "blocked", "matches_expectation": False, "reason": "expect.fix is set but candidate_fix.patch is missing"}
+    patch = (proof_root / patch_rel).resolve()
+    if not inside(proof_root, patch) or not patch.is_file():
+        return {"expected": expect, "outcome": "blocked", "matches_expectation": False, "reason": f"candidate fix {patch_rel} is missing or outside the proof root"}
+    ok, output = git_apply(worktree, patch)
+    if not ok:
+        return {"expected": expect, "outcome": "blocked", "matches_expectation": False, "reason": "candidate fix does not apply at head", "excerpt": output}
+    try:
+        return runner(proof, "fix", worktree)
+    finally:
+        reverted, output = git_apply(worktree, patch, reverse=True)
+        if not reverted:
+            subprocess.run(["git", "checkout", "--", "."], cwd=worktree, capture_output=True, check=False)
+
+
+def classify(head: dict[str, Any], base: dict[str, Any] | None, fix: dict[str, Any] | None = None) -> str:
     """Differential classification of one replayed proof."""
     if head.get("outcome") in {"blocked", "timeout"} or (base and base.get("outcome") in {"blocked", "timeout"}):
         return "blocked"
     if not head.get("matches_expectation") or (base and not base.get("matches_expectation")):
         return "mismatch"
+    if fix is not None and fix.get("outcome") in {"blocked", "timeout"}:
+        return "blocked"
+    if fix is not None and not fix.get("matches_expectation"):
+        return "overfit"
     if head.get("expected") == "pass":
         return "behavior_holds"
     if not base or base.get("outcome") == "skipped":
@@ -211,13 +254,15 @@ def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_ro
         base_result = None
         if base is not None and (recipe.get("expect") or {}).get("base", "skip") != "skip":
             base_result = side(proof, "base", base)
-        state = classify(head_result, base_result)
+        fix_result = run_fix_side(proof, head, proof_root, side) if is_detached_worktree(head)[0] else None
+        state = classify(head_result, base_result, fix_result)
         results.append({
             "id": proof.get("id"),
-            "state": "confirmed" if state not in {"blocked", "mismatch"} else state,
+            "state": "confirmed" if state not in {"blocked", "mismatch", "overfit"} else state,
             "differential": state,
             "head": head_result,
             "base": base_result,
+            "fix": fix_result,
             "prepared": prepare is not None,
         })
     return {
@@ -227,7 +272,7 @@ def replay(proofs: list[dict[str, Any]], head: Path, base: Path | None, proof_ro
         "head_worktree": str(head),
         "base_worktree": str(base) if base else None,
         "results": results,
-        "summary": {state: sum(1 for item in results if item.get("state") == state) for state in ("confirmed", "mismatch", "blocked")},
+        "summary": {state: sum(1 for item in results if item.get("state") == state) for state in ("confirmed", "mismatch", "overfit", "blocked")},
     }
 
 
@@ -257,7 +302,7 @@ def main() -> int:
         record_replay(args.run_dir, proofs, report)
     json.dump(report, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
-    return 0 if not report["summary"]["mismatch"] else 2
+    return 0 if not (report["summary"]["mismatch"] or report["summary"]["overfit"]) else 2
 
 
 if __name__ == "__main__":

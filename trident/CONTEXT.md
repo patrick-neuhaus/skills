@@ -80,6 +80,10 @@ _Avoid_: Too complex, obvious from reading
 The record under `$RUN_DIR/ledger` of every proof command a review ran (`run_ledger.py exec`), every recipe Replay ran, and every stage gate that passed, hash-chained; the only thing that counts as "it ran".
 _Avoid_: Evidence the agent typed, "I ran the tests"
 
+**Candidate Fix**:
+The smallest patch that removes a blocking claim's defect, shipped with its Proof Recipe; Replay reruns the recipe with it applied, and a recipe that still fails is `overfit` (it asserts incidental behavior a correct fix may change).
+_Avoid_: Suggested fix, patch suggestion
+
 **Attestation**:
 The signed block `review_state.py finalize --run-dir` adds to a result once the Run Ledger shows every gate passed on that exact envelope; Trident Converge and trident-eval accept nothing without it.
 _Avoid_: Provenance (Converge uses that word for a finding's differential origin)

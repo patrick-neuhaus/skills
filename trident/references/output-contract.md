@@ -167,7 +167,11 @@ enforced by `scripts/review_state.py`:
   their audit trail, and appear in `unproven_risks` instead of `results`;
 - P3 results that were never run or traced, results replay contradicted, and
   maintainability results with neither rule nor evidence are `rejected`;
-- a `traced` proof counts only with an allowed `execution_blocked` reason.
+- a `traced` proof counts only with an allowed `execution_blocked` reason;
+- a blocking correctness result whose recipe fails at head needs a Candidate
+  Fix (`recipe.candidate_fix.patch` with `expect.fix: pass`, confirmed on
+  replay) or `candidate_fix.none` with a one-sentence reason; a recipe that
+  still fails with its fix applied has replay state `overfit` and is rejected.
 
 Replay may set `rejected` or `insufficient_evidence`; those outcomes remain
 auditable but are not findings. Results receive stable IDs only after

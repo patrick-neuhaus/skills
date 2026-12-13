@@ -212,6 +212,7 @@ def record_replay(run_dir: Path, proofs: list[dict[str, Any]], report: dict[str,
                 "differential": result.get("differential"),
                 "head_outcome": (result.get("head") or {}).get("outcome"),
                 "base_outcome": (result.get("base") or {}).get("outcome"),
+                "fix_outcome": (result.get("fix") or {}).get("outcome"),
                 "prepared": bool(result.get("prepared")),
             })
 
@@ -226,6 +227,34 @@ def unprepared_replay_problem(recipe: dict[str, Any] | None, record: dict[str, A
     if (recipe or {}).get("setup") or record is None or record.get("prepared") is True:
         return None
     return "recipe has no setup and its replay did not run with --prepare (rerun replay_proofs.py --prepare)"
+
+
+BLOCKING_CLASSES = {"P0", "P1", "P2"}
+MIN_NO_FIX_REASON = 20
+
+
+def fix_check_problem(item: dict[str, Any], record: dict[str, Any] | None) -> str | None:
+    """A blocking correctness claim proven by a failing test needs a Candidate Fix check.
+
+    The test must pass once the smallest fix for the claimed defect is applied
+    (`candidate_fix.patch`, `expect.fix: pass`); otherwise it may be pinning
+    incidental behavior and would also fail the real fix. When no local fix is
+    possible (a design decision, a missing contract), `candidate_fix.none`
+    states why in at least a sentence.
+    """
+    if item.get("axis") != "correctness" or item.get("classification") not in BLOCKING_CLASSES:
+        return None
+    recipe = (item.get("proof") or {}).get("recipe") or {}
+    if (recipe.get("expect") or {}).get("head") != "fail":
+        return None
+    fix = recipe.get("candidate_fix") or {}
+    if fix.get("patch"):
+        if record is not None and record.get("fix_outcome") != "pass":
+            return f"its Candidate Fix replay outcome is {record.get('fix_outcome')!r}, not pass"
+        return None
+    if len(str(fix.get("none") or "").strip()) >= MIN_NO_FIX_REASON:
+        return None
+    return "blocking claim has no candidate_fix.patch (or a candidate_fix.none reason): prove the test passes once the defect is fixed"
 
 
 def replay_records(run_dir: Path) -> dict[str, dict[str, Any]]:

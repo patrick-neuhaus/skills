@@ -60,6 +60,17 @@ Work in this order:
    a base checkout when you need to know whether the change introduced it
    (create it with `git worktree add --detach` under {RUN_DIR}). Use a
    failure signature specific to the wrong outcome.
+   Make the proof fail only for the claimed defect: assert the one wrong
+   outcome; print other observations (toast counts, log lines, timings,
+   intermediate states) as `TRIDENT_OBS` lines instead of asserting them.
+   For a blocking claim (P0-P2) whose recipe fails at head, write the smallest
+   patch that removes the defect to {RUN_DIR}/proofs/{PROVER_ID}/<id>/fix.patch
+   (`git diff` format, applied with `git apply`), set
+   `candidate_fix: {patch: <path under proofs/>}` and `expect.fix: pass`, and
+   run the recipe once with it applied in your worktree, then revert it. If the
+   test still fails with the fix, it pins incidental behavior: narrow it until
+   it passes. When no local fix exists (a product decision, a missing
+   contract), set `candidate_fix: {none: "<why, one sentence>"}` instead.
 5. When execution is impossible, trace the path from a real entry point
    through both sides of every contract, record `level: traced` and an
    `execution_blocked` reason from the allowed list in

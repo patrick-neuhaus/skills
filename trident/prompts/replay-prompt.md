@@ -42,6 +42,11 @@ For each claim:
    replay gate matches results to replay records by the recipe's content.
    `--prepare` prepares each fresh worktree per recipe `cwd`; the gate refuses
    a verified result whose recipe has no `setup` and was replayed without it.
+   A recipe with `candidate_fix.patch` is also rerun with that patch applied
+   to the head worktree; if it still fails there, its state is `overfit` (it
+   asserts more than the claim and would fail the real fix) and the result is
+   `rejected`. The gate refuses a verified blocking claim (P0-P2, failing at
+   head) with neither a passing Candidate Fix nor a `candidate_fix.none` reason.
 3. For `traced` claims, re-trace the path yourself from the entry point
    through every contract and confirm or reject it. Check the recorded
    execution blocker is real.

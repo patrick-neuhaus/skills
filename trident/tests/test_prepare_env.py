@@ -332,7 +332,8 @@ def verified(title: str, recipe: dict, path: str = "a.ts", start: int = 10, end:
 
 
 class PreparedGateTests(unittest.TestCase):
-    RECIPE = {"command": "npx vitest run x.test.ts", "expect": {"head": "fail", "failure_signature": "boom"}}
+    RECIPE = {"command": "npx vitest run x.test.ts", "expect": {"head": "fail", "failure_signature": "boom"},
+              "candidate_fix": {"none": "the fix is a product decision about retry semantics"}}
 
     def envelope(self, recipe: dict) -> dict:
         return {"verification": {"independent": True}, "results": [verified("double charge", recipe)]}

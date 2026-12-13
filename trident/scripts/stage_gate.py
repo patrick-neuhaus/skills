@@ -26,7 +26,7 @@ from review_state import (  # noqa: E402
     failed_proofs_without_result,
     valid_execution_blocker,
 )
-from run_ledger import exec_entries, proof_exec_problems, record_gate, recipe_hash, replay_records, unprepared_replay_problem  # noqa: E402
+from run_ledger import exec_entries, proof_exec_problems, record_gate, recipe_hash, replay_records, unprepared_replay_problem, fix_check_problem  # noqa: E402
 
 
 def load(path: Path | None) -> dict[str, Any]:
@@ -195,6 +195,8 @@ def gate_replay(
             elif record.get("state") != "confirmed":
                 problems.append(f"result {name}: verified, but its recorded replay state is {record.get('state')}")
             elif (reason := unprepared_replay_problem(proof.get("recipe"), record)):
+                problems.append(f"result {name}: verified, but {reason}")
+            elif (reason := fix_check_problem(item, record)):
                 problems.append(f"result {name}: verified, but {reason}")
     if ledger is not None:
         for proof in envelope.get("behavior_proofs") or []:

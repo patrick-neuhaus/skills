@@ -67,9 +67,13 @@ proof:
     command: "npx vitest run src/billing/__trident__/redelivery.test.ts"
     cwd: "."
     timeout_seconds: 300
+    candidate_fix:    # blocking claims that fail at head: the smallest fix
+      patch: cor-1/fix.patch                     # under $RUN_DIR/proofs, `git apply` format
+      # none: "<why no local fix exists>"        # instead of patch, one sentence
     expect:
       head: fail      # pass | fail | skip
       base: pass      # differential: did the change introduce it?
+      fix: pass       # with candidate_fix applied at head; anything else is overfit
       failure_signature: "charged 2 times"   # regex; the failure must be the claimed one
   execution_blocked: null   # required reason when level is traced
   replay: {state: confirmed, differential: introduced_by_change}
@@ -96,6 +100,15 @@ Recipe rules:
    `scripts/prepare_env.py` has (lockfile-exact dependencies, the repository's
    Node version). Never rely on something you installed by hand; put any
    other step (codegen, build, a fixture service) in `setup`.
+7. Fail only for the claim. Assert the one wrong outcome; print anything else
+   you noticed as `TRIDENT_OBS` lines. For a blocking claim, ship a Candidate
+   Fix (`candidate_fix.patch`, `expect.fix: pass`): replay applies it at head
+   and reruns the recipe. A recipe that still fails is `overfit`: it pinned an
+   incidental detail (a toast count, a log line, a timing) that a correct fix
+   may change, so it proves nothing about the claim. Measured on Trident's
+   eval: two runs found the right front-end bug, but their tests also asserted
+   toast counts and an intermediate loading state, so they failed the
+   reference fix too.
 
 ## Behavior Proofs: prove the change works
 

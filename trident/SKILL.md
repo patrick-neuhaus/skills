@@ -235,7 +235,12 @@ traced claims, and sets each result to `verified`, `rejected`, or
 run, never by debate. It runs `replay_proofs.py` with `--run-dir "$RUN_DIR"` so
 each replayed recipe is recorded by content hash; the replay gate refuses a
 verified result whose exact recipe was not replayed and confirmed, and one
-whose recipe has no `setup` unless that replay ran with `--prepare`. Run this
+whose recipe has no `setup` unless that replay ran with `--prepare`. A blocking claim
+(P0-P2) proven by a failing test also carries a Candidate Fix: the smallest patch that
+removes the defect, under which the same recipe must pass on replay. A proof that still
+fails with the fix applied is `overfit` (it pins incidental behavior and would fail the
+real fix) and is rejected; `candidate_fix.none` with a one-sentence reason is the only
+way around it. Run this
 even when there are zero results: the Replay agent still reruns
 `affected-flow-e2e` and `existing-tests-at-head` through `run_ledger.py exec`
 with label `replay:<proof_id>` and records them in the proof's
