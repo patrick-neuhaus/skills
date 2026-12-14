@@ -20,6 +20,10 @@ Otherwise it is a false positive tagged with the first failed check:
 wrong_location, no_recipe, passes_at_head, signature_mismatch, fails_at_base,
 env_error or timeout.
 
+A spec or maintainability blocker without its own recipe, on the same code as a
+verified correctness blocker, restates that defect from another axis: it is
+tagged restates_correctness and counted neither as TP nor as FP.
+
 Two outcomes are not counted as false positives automatically, because the
 finding may be a real bug the ground truth does not list:
 - extra_bug_candidate: on a bug case, the recipe fails at the buggy head with
@@ -64,6 +68,26 @@ def is_blocking(item: dict[str, Any]) -> bool:
     if item.get("axis") == "maintainability":
         return item.get("classification") == "blocker"
     return item.get("axis") == "spec_alignment" and item.get("requirement_importance") == "mandatory" and item.get("classification") in {"missing", "wrong"}
+
+
+def restates_correctness(item: dict[str, Any], blocking: list[dict[str, Any]], tolerance: int) -> bool:
+    """A spec or maintainability blocker with no recipe of its own that sits on a
+    verified correctness blocker's code is the same defect seen from another axis
+    (Trident keeps cross-axis results separate). It is neither a TP nor an FP."""
+    if item.get("axis") == "correctness" or ((item.get("proof") or {}).get("recipe") or {}).get("command"):
+        return False
+    loc = item.get("location") or {}
+    for other in blocking:
+        if other is item or other.get("axis") != "correctness":
+            continue
+        o = other.get("location") or {}
+        if norm_path(o.get("path")) != norm_path(loc.get("path")) or not norm_path(loc.get("path")):
+            continue
+        a1, a2 = int(loc.get("start_line") or 0), int(loc.get("end_line") or loc.get("start_line") or 0)
+        b1, b2 = int(o.get("start_line") or 0), int(o.get("end_line") or o.get("start_line") or 0)
+        if a1 <= b2 + tolerance and b1 <= a2 + tolerance:
+            return True
+    return False
 
 
 def norm_path(path: Any) -> str:
@@ -227,6 +251,10 @@ def score_trial(case: dict[str, Any], trial_dir: Path, args: argparse.Namespace)
                    "start_line": loc.get("start_line"), "end_line": loc.get("end_line")}
         signature = (((item.get("proof") or {}).get("recipe") or {}).get("expect") or {}).get("failure_signature")
         rulings = (getattr(args, "adjudications", None) or {}).get(case["case_id"]) or {}
+        if restates_correctness(item, blocking, args.line_tolerance):
+            finding.update(verdict="duplicate", tag="restates_correctness")
+            trial["findings"].append(finding)
+            continue
         if not bug:
             finding.update(tag="needs_adjudication")
             adjudicate(finding, signature, rulings)

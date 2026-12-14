@@ -315,3 +315,18 @@ def test_mine_candidates_revert_and_blame(env):
     assert set(pairs[(bad, revert)]["methods"]) == {"revert", "blame"}
     assert pairs[(bad, revert)]["shared_files"] == ["calc.py"]
     assert "precision ~66%" in report["note"]
+
+
+def test_spec_restating_a_correctness_blocker_is_not_scored():
+    cor = {"axis": "correctness", "classification": "P1", "status": "verified",
+           "location": {"path": "a/history.go", "start_line": 57, "end_line": 57},
+           "proof": {"recipe": {"command": "go test"}}}
+    spec = {"axis": "spec_alignment", "classification": "wrong", "requirement_importance": "mandatory",
+            "location": {"path": "./a/history.go", "start_line": 59, "end_line": 59}, "proof": {}}
+    far = {**spec, "location": {"path": "a/history.go", "start_line": 300}}
+    other_file = {**spec, "location": {"path": "a/other.go", "start_line": 59}}
+    blocking = [cor, spec, far, other_file]
+    assert score.restates_correctness(spec, blocking, 10)
+    assert not score.restates_correctness(far, blocking, 10)
+    assert not score.restates_correctness(other_file, blocking, 10)
+    assert not score.restates_correctness(cor, blocking, 10)
