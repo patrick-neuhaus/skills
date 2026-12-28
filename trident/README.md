@@ -13,7 +13,7 @@ Style, naming, "add tests", and hypothetical concerns are not reported. See `ref
 ## Install
 
 ```bash
-npx skills add vitorsoratto/skills --skill trident
+npx skills add vitorsoratto/skills --skill trident --skill trident-fix --skill trident-converge
 ```
 
 ## Use

@@ -30,7 +30,7 @@ from typing import Any, Iterator
 
 HERE = Path(__file__).resolve().parent
 TRIDENT_SCRIPTS = HERE.parent / "trident" / "scripts"
-DEFAULT_CASES_DIR = Path(os.environ.get("TRIDENT_EVAL_CASES") or Path.home() / "projetos" / "ia" / "trident-eval-cases")
+DEFAULT_CASES_DIR = Path(os.environ.get("TRIDENT_EVAL_CASES") or HERE.parent.parent / "trident-eval-cases")
 DEFAULT_WORK_DIR = Path.home() / ".cache" / "trident-eval" / "work"
 
 SOURCES = {"mined", "seeded", "clean"}

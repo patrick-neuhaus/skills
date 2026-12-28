@@ -7,11 +7,47 @@ difference larger than the noise?
 
 This folder is tooling, not a skill. It is Python 3 standard library only;
 the tests need `pytest`. Case data is private and lives outside this repo
-(default `$TRIDENT_EVAL_CASES`, else `~/projetos/ia/trident-eval-cases`).
+(default `$TRIDENT_EVAL_CASES`, else a `trident-eval-cases` folder next to this
+repository).
 Never commit cases, repo names or SHAs here: public benchmarks are
 contaminated, and the suite must stay unseen.
 
-Design and evidence: `docs/research/trident-2026-12-09/07-evals.md`, section 3.
+## Quick start
+
+You need `git`, Python 3 and a logged-in `claude` CLI. Clone the whole
+repository: the harness imports `../trident/scripts`.
+
+```bash
+git clone https://github.com/vitorsoratto/skills && cd skills
+
+# 1. Create a toy repo with one seeded bug and one clean control (free)
+python3 trident-eval/make_demo.py --out ~/trident-eval-demo
+export TRIDENT_EVAL_CASES=~/trident-eval-demo/cases
+
+# 2. Check that each oracle really separates buggy from fixed code (free)
+python3 trident-eval/validate_case.py --all
+
+# 3. Review both cases with Trident (two real, paid Claude runs)
+python3 trident-eval/run_eval.py --suite demo.txt --label demo --trident-dir ./trident \
+    --runner claude --out ~/trident-eval-results/demo
+
+# 4. Score it: read scores.md in the results folder
+python3 trident-eval/score.py --results ~/trident-eval-results/demo
+```
+
+**Safety.** Step 3 runs Claude with `--permission-mode bypassPermissions`, so it
+executes commands without asking. Use only repositories you trust, ideally in a
+container or VM.
+
+The demo only shows that the harness works; it says nothing about Trident's
+quality. For that, build cases from your own repositories:
+
+1. `mine_candidates.py --repo <clone>` lists past regressions as leads.
+2. Write each case and its oracle (see "Case format" and "Building cases").
+3. `validate_case.py --all`; fix or drop whatever is invalid.
+4. Run the current Trident and the changed one with the same suite, different
+   `--label` and `--out`.
+5. `score.py` on both, then `compare.py --a <old> --b <new>`.
 
 ## Pipeline
 
