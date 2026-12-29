@@ -47,6 +47,8 @@ if WINDOWS:
     import msvcrt
 else:
     import fcntl
+# Windows would decode with its code page; a tool may still print in it, hence replace.
+TEXT: dict[str, Any] = {"encoding": "utf-8", "errors": "replace"} if WINDOWS else {"text": True}
 
 ATTESTATION_SCHEMA = "trident-attestation-v1"
 GATE_ORDER = ("context", "plan", "prove", "replay")
@@ -152,6 +154,22 @@ def tree_killer(process: subprocess.Popen) -> Callable[[], Any]:
     job = ctypes.c_void_p(kernel32.CreateJobObjectW(None, None))
     assigned = kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(int(process._handle)))
     return (lambda: kernel32.TerminateJobObject(job, 1)) if assigned else process.kill
+
+
+def run_bash(command: str, timeout: int, **options: Any) -> subprocess.CompletedProcess:
+    """`subprocess.run` for one shell command; on Windows its own timeout would wait for the descendants."""
+    argv = [shell(), "-c", command]
+    if not WINDOWS:
+        return subprocess.run(argv, **TEXT, capture_output=True, timeout=timeout, check=False, **options)
+    with subprocess.Popen(argv, **TEXT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as process:
+        kill_tree = tree_killer(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            kill_tree()
+            exc.stdout, exc.stderr = process.communicate()
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def run_exec(run_dir: Path, command: str, cwd: Path, label: str, timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:
