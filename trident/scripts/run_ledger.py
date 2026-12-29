@@ -126,6 +126,11 @@ def append_jsonl(path: Path, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
 
 
+def print_utf8() -> None:
+    if WINDOWS:  # its code page lacks characters that commands and reviews print, such as a check mark
+        sys.stdout.reconfigure(encoding="utf-8")
+
+
 # --- exec -------------------------------------------------------------------
 
 @lru_cache(maxsize=None)
@@ -434,6 +439,7 @@ def verify_envelope(envelope: dict[str, Any]) -> tuple[bool, str]:
 # --- CLI ----------------------------------------------------------------------
 
 def main() -> int:
+    print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     exec_parser = sub.add_parser("exec", help="run a proof command and record it")

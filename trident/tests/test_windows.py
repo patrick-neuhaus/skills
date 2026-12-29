@@ -287,6 +287,29 @@ class DecodingTests(TempDirTest):
         proof = {"recipe": {"command": "true", "expect": {"head": "pass"}}}
         self.assertEqual(run_side(proof, "head", self.repo, self.tmp)["worktree_residue"], ["?? sobra-é.txt"])
 
+    def test_scripts_print_what_the_console_code_page_lacks(self) -> None:
+        def script(name: str, *args: object) -> str:
+            env = {key: value for key, value in os.environ.items() if key not in {"PYTHONUTF8", "PYTHONIOENCODING"}}
+            command = [sys.executable, str(SCRIPTS / name), *map(str, args)]
+            result = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", errors="replace", check=False)
+            self.assertEqual(result.stderr, "")
+            return result.stdout
+
+        data = self.tmp / "review.json"
+        data.write_text(json.dumps({
+            "results": [{"title": "✓ ação"}],
+            "attestation": {"schema": run_ledger.ATTESTATION_SCHEMA, "problems": ["✓ ação"]},
+        }), encoding="utf-8")
+        with self.subTest("run_ledger exec"):
+            output = script("run_ledger.py", "exec", "--run-dir", self.tmp, "--label", "t", "--cwd", self.tmp, "--", r"printf '\342\234\223 ok'")
+            self.assertRegex(output, r"^✓ ok\nTRIDENT_EXEC exec_id=\S+ exit=0 ")
+        with self.subTest("stage_gate"):
+            output = script("stage_gate.py", "prove", "--run-dir", self.tmp, "--plan", data, "--envelope", data)
+            self.assertIn("GATE FAIL prove: result ✓ ação:", output)
+        with self.subTest("review_state verify"):
+            output = script("review_state.py", "verify", "--input", data)
+            self.assertIn("UNVERIFIED attestation is present but marked invalid: ✓ ação", output)
+
 
 class ImpactPathTests(TempDirTest):
     def test_usages_use_forward_slashes_and_skip_the_changed_file(self) -> None:
